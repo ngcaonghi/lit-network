@@ -1,0 +1,1278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LitNetwork — Citation Graph Explorer</title>
+<!-- Cytoscape.js -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js"></script>
+<!-- fcose layout (fast force) -->
+<script src="https://cdn.jsdelivr.net/npm/cose-base@2.2.0/cose-base.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape-fcose@2.2.0/cytoscape-fcose.min.js"></script>
+<style>
+/* ── Reset & tokens ──────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg:       #0d1117;
+  --bg2:      #161b22;
+  --bg3:      #21262d;
+  --border:   #30363d;
+  --text:     #c9d1d9;
+  --text2:    #8b949e;
+  --accent:   #58a6ff;
+  --accent2:  #3fb950;
+  --warn:     #d29922;
+  --danger:   #f85149;
+  --l1-col:   #f0c040;
+  --l2-col:   #58a6ff;
+  --l3-col:   #3fb950;
+  --radius:   6px;
+  --panel-w:  260px;
+  --right-w:  330px;
+}
+
+html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 13px/1.5 "Segoe UI", system-ui, sans-serif; }
+
+/* ── Layout ──────────────────────────────────────────────────────── */
+#app {
+  display: grid;
+  grid-template-columns: var(--panel-w) 1fr var(--right-w);
+  grid-template-rows: 36px 1fr;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* top bar */
+#topbar {
+  grid-column: 1 / -1;
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 8px;
+  padding: 0 12px;
+}
+#topbar h1 { font-size: 14px; font-weight: 600; color: var(--text); letter-spacing: .5px; }
+#topbar h1 span { color: var(--accent); }
+#topbar .sep { flex: 1; }
+#stats { font-size: 11px; color: var(--text2); }
+
+/* left panel */
+#left {
+  background: var(--bg2);
+  border-right: 1px solid var(--border);
+  overflow-y: auto; overflow-x: hidden;
+  padding: 10px 0;
+}
+
+/* center */
+#center {
+  display: flex; flex-direction: column;
+  position: relative; overflow: hidden;
+}
+
+#toolbar {
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 6px;
+  padding: 5px 10px; flex-shrink: 0;
+}
+
+#cy { flex: 1; background: var(--bg); }
+
+#legend-bar {
+  background: var(--bg2);
+  border-top: 1px solid var(--border);
+  padding: 4px 10px;
+  display: flex; align-items: center; gap: 12px; flex-shrink: 0;
+  min-height: 26px;
+  font-size: 11px; color: var(--text2);
+}
+.legend-item { display: flex; align-items: center; gap: 5px; cursor: default; }
+.legend-swatch {
+  width: 14px; height: 14px; border-radius: 2px;
+  flex-shrink: 0; border: 1px solid var(--border);
+}
+.legend-shape { width: 14px; height: 14px; flex-shrink: 0; }
+
+/* right panel */
+#right {
+  background: var(--bg2);
+  border-left: 1px solid var(--border);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+#right-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.rtab {
+  flex: 1; padding: 8px; text-align: center;
+  font-size: 12px; font-weight: 500; cursor: pointer;
+  color: var(--text2); border-bottom: 2px solid transparent;
+  transition: color .15s;
+}
+.rtab:hover { color: var(--text); }
+.rtab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+.rpane { display: none; flex: 1; overflow-y: auto; padding: 12px; }
+.rpane.active { display: block; }
+
+/* ── Components ──────────────────────────────────────────────────── */
+.section { margin-bottom: 14px; }
+.section-title {
+  font-size: 11px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: .5px; color: var(--text2); padding: 0 12px 5px;
+}
+.ctrl { padding: 3px 12px; }
+.ctrl label { display: block; font-size: 11px; color: var(--text2); margin-bottom: 3px; }
+.ctrl select, .ctrl input[type=range] { width: 100%; }
+
+select {
+  background: var(--bg3); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 4px 6px; font-size: 12px; width: 100%;
+  appearance: none; cursor: pointer;
+}
+select:focus { outline: 1px solid var(--accent); }
+
+input[type=range] {
+  -webkit-appearance: none; height: 4px;
+  background: var(--bg3); border-radius: 4px;
+  outline: none; cursor: pointer;
+}
+input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 14px; height: 14px;
+  background: var(--accent); border-radius: 50%;
+}
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 5px 10px; border: 1px solid var(--border);
+  border-radius: var(--radius); font-size: 12px; font-weight: 500;
+  cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s;
+  color: var(--text); background: var(--bg3);
+}
+.btn:hover { background: var(--border); }
+.btn.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+.btn.primary:hover { background: #388bfd; border-color: #388bfd; }
+.btn.success { background: #196c2e; border-color: #196c2e; color: #fff; }
+.btn.success:hover { background: #2ea043; }
+.btn.danger { background: #6e1a1a; border-color: #6e1a1a; color: #fff; }
+.btn.danger:hover { background: #a4292a; }
+.btn.sm { padding: 3px 7px; font-size: 11px; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn-row { display: flex; gap: 5px; flex-wrap: wrap; padding: 0 12px; }
+
+.toggle-btn {
+  display: inline-flex; align-items: center;
+  padding: 3px 8px; border-radius: 20px;
+  font-size: 11px; font-weight: 600; cursor: pointer;
+  border: 1px solid;
+  transition: opacity .15s;
+}
+.toggle-btn.off { opacity: .4; }
+
+.search-wrap { position: relative; padding: 0 10px; }
+.search-wrap input {
+  width: 100%; padding: 5px 28px 5px 8px;
+  background: var(--bg3); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  font-size: 12px;
+}
+.search-wrap input:focus { outline: 1px solid var(--accent); }
+.search-clear {
+  position: absolute; right: 16px; top: 50%; transform: translateY(-50%);
+  background: none; border: none; color: var(--text2); cursor: pointer; font-size: 14px;
+  display: none;
+}
+
+#search-results {
+  background: var(--bg3); border: 1px solid var(--border);
+  border-radius: var(--radius); margin: 4px 10px 0;
+  max-height: 200px; overflow-y: auto;
+  display: none;
+}
+.search-result {
+  padding: 6px 10px; cursor: pointer;
+  border-bottom: 1px solid var(--border); font-size: 12px;
+}
+.search-result:last-child { border-bottom: none; }
+.search-result:hover { background: var(--border); }
+.search-result .sr-year { color: var(--text2); font-size: 11px; }
+
+/* inspector */
+.insp-title { font-size: 13px; font-weight: 600; line-height: 1.4; margin-bottom: 6px; }
+.insp-meta { font-size: 11px; color: var(--text2); margin-bottom: 8px; }
+.insp-meta a { color: var(--accent); text-decoration: none; }
+.insp-meta a:hover { text-decoration: underline; }
+.insp-section { margin-top: 10px; }
+.insp-section-title {
+  font-size: 11px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: .5px; color: var(--text2); margin-bottom: 5px;
+}
+.abstract-text {
+  font-size: 11px; color: var(--text2); line-height: 1.6;
+  max-height: 120px; overflow-y: auto;
+}
+.metric-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.metric-table td { padding: 3px 5px; border-bottom: 1px solid var(--bg3); }
+.metric-table td:first-child { color: var(--text2); }
+.metric-table td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.neighbor-list { font-size: 11px; color: var(--text2); }
+.neighbor-item {
+  padding: 3px 0; cursor: pointer; display: flex; justify-content: space-between;
+  border-bottom: 1px solid var(--bg3);
+}
+.neighbor-item:hover span:first-child { color: var(--accent); }
+.neighbor-dir { font-size: 10px; color: var(--text2); }
+
+.badge {
+  display: inline-block; padding: 1px 7px; border-radius: 20px;
+  font-size: 10px; font-weight: 600;
+}
+.badge-l1 { background: rgba(240,192,64,.15); color: var(--l1-col); border: 1px solid var(--l1-col); }
+.badge-l2 { background: rgba(88,166,255,.15); color: var(--l2-col); border: 1px solid var(--l2-col); }
+.badge-l3 { background: rgba(63,185,80,.15); color: var(--l3-col); border: 1px solid var(--l3-col); }
+
+/* triage */
+.triage-paper {
+  background: var(--bg3); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 10px; margin-bottom: 8px;
+}
+.triage-paper-title { font-size: 12px; font-weight: 500; margin-bottom: 3px; }
+.triage-paper-meta { font-size: 11px; color: var(--text2); margin-bottom: 7px; }
+.triage-actions { display: flex; gap: 5px; }
+
+/* progress overlay */
+#progress-overlay {
+  display: none; position: absolute; inset: 0;
+  background: rgba(13,17,23,.92); z-index: 100;
+  flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px;
+}
+#progress-overlay.show { display: flex; }
+#progress-title { font-size: 14px; font-weight: 600; }
+#progress-log {
+  width: 90%; max-height: 55vh;
+  background: var(--bg3); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 10px;
+  font-family: monospace; font-size: 11px; color: var(--text2);
+  overflow-y: auto; white-space: pre-wrap;
+}
+#progress-bar-wrap {
+  width: 90%; height: 4px;
+  background: var(--bg3); border-radius: 4px; overflow: hidden;
+}
+#progress-bar { height: 100%; background: var(--accent); width: 0%; transition: width .4s; }
+.spinner {
+  width: 20px; height: 20px; border-radius: 50%;
+  border: 2px solid var(--border); border-top-color: var(--accent);
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* empty + error states */
+.empty-state {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  height: 100%; color: var(--text2); gap: 10px; text-align: center; padding: 20px;
+}
+.empty-state .icon { font-size: 36px; }
+.empty-state p { font-size: 13px; max-width: 280px; }
+
+/* range value label */
+.range-row { display: flex; justify-content: space-between; align-items: center; }
+.range-val { font-size: 11px; color: var(--accent); font-weight: 600; }
+
+/* scrollbar */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+</style>
+</head>
+<body>
+<div id="app">
+
+<!-- ── Top bar ───────────────────────────────────────────────────── -->
+<div id="topbar">
+  <h1>🔬 Lit<span>Network</span></h1>
+  <span id="stats" style="margin-left:12px"></span>
+  <span class="sep"></span>
+  <span id="last-update-label" style="font-size:11px;color:var(--text2)"></span>
+  <button class="btn sm" onclick="loadGraph()" title="Reload graph from server">↺ Reload</button>
+</div>
+
+<!-- ── Left panel ───────────────────────────────────────────────── -->
+<div id="left">
+
+  <!-- Search -->
+  <div class="section" style="padding-top:4px">
+    <div class="search-wrap">
+      <input type="text" id="search-input" placeholder="Search title / author / year / DOI…"
+        oninput="onSearchInput()" onkeydown="onSearchKey(event)">
+      <button class="search-clear" id="search-clear" onclick="clearSearch()">✕</button>
+    </div>
+    <div id="search-results"></div>
+  </div>
+
+  <!-- Layers -->
+  <div class="section">
+    <div class="section-title">Layers</div>
+    <div class="ctrl" style="display:flex;gap:6px;flex-wrap:wrap">
+      <div class="toggle-btn" id="tog-l1" style="color:var(--l1-col);border-color:var(--l1-col)"
+           onclick="toggleLayer(1)">◆ Core (L1)</div>
+      <div class="toggle-btn" id="tog-l2" style="color:var(--l2-col);border-color:var(--l2-col)"
+           onclick="toggleLayer(2)">■ L2-Out</div>
+      <div class="toggle-btn" id="tog-l3" style="color:var(--l3-col);border-color:var(--l3-col)"
+           onclick="toggleLayer(3)">● L3-In</div>
+    </div>
+  </div>
+
+  <!-- Visual encoding -->
+  <div class="section">
+    <div class="section-title">Node Size</div>
+    <div class="ctrl">
+      <select id="size-metric" onchange="applyEncoding()">
+        <option value="fixed">Uniform</option>
+        <option value="in_degree">In-degree</option>
+        <option value="out_degree">Out-degree</option>
+        <option value="pagerank" selected>PageRank</option>
+        <option value="betweenness">Betweenness</option>
+        <option value="closeness">Closeness</option>
+        <option value="hub_score">Hub Score</option>
+        <option value="authority_score">Authority Score</option>
+        <option value="k_core">K-core</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">Node Color</div>
+    <div class="ctrl">
+      <select id="color-mode" onchange="applyEncoding()">
+        <option value="layer" selected>By Layer</option>
+        <option value="year">By Year (gradient)</option>
+        <option value="pagerank">By PageRank</option>
+        <option value="in_degree">By In-degree</option>
+        <option value="betweenness">By Betweenness</option>
+        <option value="authority_score">By Authority Score</option>
+        <option value="k_core">By K-core</option>
+      </select>
+    </div>
+  </div>
+
+  <!-- Filters -->
+  <div class="section">
+    <div class="section-title">Year Range</div>
+    <div class="ctrl">
+      <div class="range-row">
+        <span id="year-min-label" style="font-size:11px;color:var(--text2)"></span>
+        <span id="year-max-label" style="font-size:11px;color:var(--text2)"></span>
+      </div>
+      <input type="range" id="year-from" oninput="onYearRange()" style="margin-bottom:4px">
+      <input type="range" id="year-to"   oninput="onYearRange()">
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">Min Degree Threshold</div>
+    <div class="ctrl">
+      <div class="range-row">
+        <span style="font-size:11px;color:var(--text2)">Min degree:</span>
+        <span class="range-val" id="deg-label">0</span>
+      </div>
+      <input type="range" id="deg-filter" min="0" max="20" value="0" oninput="onDegFilter()">
+    </div>
+  </div>
+
+  <!-- Layout -->
+  <div class="section">
+    <div class="section-title">Layout</div>
+    <div class="btn-row" style="margin-bottom:6px">
+      <button class="btn sm" id="btn-force" onclick="runForceLayout()">⚡ Force</button>
+      <button class="btn sm" id="btn-time" onclick="runTimelineLayout()">📅 Timeline</button>
+      <button class="btn sm" onclick="cy && cy.fit()" title="Fit to screen">⊡ Fit</button>
+    </div>
+  </div>
+
+  <!-- Operations -->
+  <div class="section">
+    <div class="section-title">Operations</div>
+    <div class="btn-row" style="flex-direction:column;gap:5px">
+      <button class="btn primary" onclick="startUpdate()" id="btn-update">▶ Check New Citations</button>
+      <button class="btn" onclick="startRebuild()" id="btn-rebuild">🔄 Full Rebuild</button>
+    </div>
+    <div class="ctrl" style="margin-top:8px">
+      <label>Days lookback (update)</label>
+      <input type="number" id="days-input" min="1" max="365" value="7"
+        style="width:70px;background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:4px 6px;font-size:12px">
+    </div>
+  </div>
+
+  <!-- Export -->
+  <div class="section">
+    <div class="section-title">Export</div>
+    <div class="btn-row" style="flex-direction:column;gap:4px">
+      <button class="btn sm" onclick="dl('/api/export/bib?layer=all')">⬇ All BibTeX</button>
+      <button class="btn sm" onclick="dl('/api/export/bib?layer=l1')">⬇ Core BibTeX</button>
+      <button class="btn sm" onclick="dl('/api/export/csv')">⬇ Metrics CSV</button>
+      <button class="btn sm" onclick="dl('/api/export/graphml')">⬇ GraphML</button>
+    </div>
+  </div>
+
+</div><!-- /left -->
+
+<!-- ── Center ────────────────────────────────────────────────────── -->
+<div id="center">
+  <div id="toolbar">
+    <span style="font-size:11px;color:var(--text2);margin-right:4px">Focus:</span>
+    <button class="btn sm" id="btn-ego-clear" onclick="clearEgo()" style="display:none">✕ Clear ego</button>
+    <span class="sep" style="flex:1"></span>
+    <span style="font-size:11px;color:var(--text2)" id="hover-label"></span>
+  </div>
+
+  <div id="cy"></div>
+
+  <div id="progress-overlay">
+    <div class="spinner"></div>
+    <div id="progress-title">Running…</div>
+    <div id="progress-bar-wrap"><div id="progress-bar"></div></div>
+    <pre id="progress-log"></pre>
+  </div>
+
+  <div id="legend-bar">
+    <strong style="color:var(--text2);font-size:11px">Legend:</strong>
+    <div id="legend-items"></div>
+  </div>
+</div><!-- /center -->
+
+<!-- ── Right panel ───────────────────────────────────────────────── -->
+<div id="right">
+  <div id="right-tabs">
+    <div class="rtab active" onclick="switchRTab('inspector')" id="rtab-inspector">Paper Inspector</div>
+    <div class="rtab" onclick="switchRTab('triage')" id="rtab-triage">Update Triage <span id="triage-badge" style="display:none;background:var(--warn);color:#000;border-radius:10px;padding:0 5px;font-size:10px;margin-left:4px">0</span></div>
+  </div>
+
+  <div class="rpane active" id="rpane-inspector">
+    <div class="empty-state" id="inspector-empty">
+      <div class="icon">🔍</div>
+      <p>Click any node in the graph to inspect it here.</p>
+    </div>
+    <div id="inspector-content" style="display:none"></div>
+  </div>
+
+  <div class="rpane" id="rpane-triage">
+    <div class="empty-state" id="triage-empty">
+      <div class="icon">📋</div>
+      <p>Run "Check New Citations" to find papers to triage here.</p>
+    </div>
+    <div id="triage-content" style="display:none">
+      <div id="triage-papers"></div>
+      <div style="margin-top:10px;display:flex;gap:6px">
+        <button class="btn success" onclick="submitTriage()">✓ Apply Triage</button>
+        <button class="btn sm" onclick="clearTriage()">Clear</button>
+      </div>
+    </div>
+  </div>
+</div><!-- /right -->
+
+</div><!-- /app -->
+
+<script>
+"use strict";
+
+// ── State ─────────────────────────────────────────────────────────
+let cy = null;
+let graphData = null;         // raw response from /api/graph
+let triagePapers = [];        // from last update task
+let triageDecisions = {};     // {doi: "core"|"l2in"|"skip"}
+let egoNode = null;           // pinned ego DOI
+let visibleLayers = new Set([1,2,3]);
+let yearFrom = 0, yearTo = 9999;
+let degMin = 0;
+const LABEL_ZOOM_THRESH = 1.5;  // show all labels above this zoom
+
+// ── Bootstrap ─────────────────────────────────────────────────────
+document.addEventListener("DOMContentLoaded", () => {
+  initCy();
+  loadGraph();
+});
+
+// ── Cytoscape init ────────────────────────────────────────────────
+function initCy() {
+  if (typeof cytoscapeFcose !== "undefined") {
+    cytoscape.use(cytoscapeFcose);
+  }
+  cy = cytoscape({
+    container: document.getElementById("cy"),
+    elements: [],
+    style: getCyStyle(),
+    minZoom: 0.05, maxZoom: 10,
+    wheelSensitivity: 0.3,
+  });
+
+  cy.on("tap", "node", e => inspectNode(e.target));
+  cy.on("tap", e => { if (e.target === cy) clearInspector(); });
+
+  cy.on("mouseover", "node", e => {
+    const n = e.target;
+    document.getElementById("hover-label").textContent =
+      n.data("authors") ? `${n.data("authors")} (${n.data("year")})` : n.data("title").slice(0,60);
+    if (!egoNode) fadeForEgo(n);
+  });
+  cy.on("mouseout", "node", () => {
+    document.getElementById("hover-label").textContent = "";
+    if (!egoNode) unfadeAll();
+  });
+
+  cy.on("zoom", () => updateLabels());
+}
+
+function getCyStyle() {
+  return [
+    { selector: "node", style: {
+      "shape": ele => ({ 1: "diamond", 2: "rectangle", 3: "ellipse" }[ele.data("level")] || "ellipse"),
+      "width": 20, "height": 20,
+      "background-color": "#58a6ff",
+      "border-width": 1.5,
+      "border-color": "#30363d",
+      "label": ele => smartLabel(ele),
+      "font-size": 9,
+      "color": "#c9d1d9",
+      "text-halign": "center",
+      "text-valign": "bottom",
+      "text-margin-y": 3,
+      "text-wrap": "ellipsis",
+      "text-max-width": 80,
+      "min-zoomed-font-size": 6,
+      "text-background-color": "#0d1117",
+      "text-background-opacity": 0.6,
+      "text-background-padding": "2px",
+    }},
+    { selector: "node.faded", style: { opacity: 0.12 } },
+    { selector: "node.highlighted", style: {
+      "border-color": "#f0c040", "border-width": 3,
+    }},
+    { selector: "node.ego-node", style: {
+      "border-color": "#fff", "border-width": 3,
+    }},
+    { selector: "edge", style: {
+      "curve-style": "bezier",
+      "line-color": "#30363d",
+      "target-arrow-color": "#30363d",
+      "target-arrow-shape": "triangle",
+      "arrow-scale": 0.6,
+      "width": 1,
+      "opacity": 0.4,
+    }},
+    { selector: "edge.faded", style: { opacity: 0.03 } },
+    { selector: "edge.ego-out", style: {
+      "line-color": "#f0a040", "target-arrow-color": "#f0a040", "opacity": 0.9,
+    }},
+    { selector: "edge.ego-in", style: {
+      "line-color": "#3fb950", "target-arrow-color": "#3fb950", "opacity": 0.9,
+    }},
+  ];
+}
+
+function smartLabel(ele) {
+  const zoom = cy ? cy.zoom() : 0;
+  const level = ele.data("level");
+  const pagerank = parseFloat(ele.data("pagerank")) || 0;
+  const authors = ele.data("authors") || "";
+  const year = ele.data("year") || "";
+
+  // Always label: L1 core nodes
+  if (level === 1) return authors ? `${authors} (${year})` : (ele.data("title") || "").slice(0,30);
+
+  // Label high-pagerank nodes at any zoom
+  if (pagerank > 0) return "";  // handled dynamically via applyEncoding
+
+  // At high zoom, label everything
+  if (zoom >= LABEL_ZOOM_THRESH) return authors ? `${authors} (${year})` : "";
+  return "";
+}
+
+// ── Load graph ────────────────────────────────────────────────────
+async function loadGraph() {
+  showOverlay("Loading graph…");
+  try {
+    const r = await fetch("/api/graph");
+    if (!r.ok) {
+      const j = await r.json();
+      hideOverlay();
+      showEmptyState(j.error || "Failed to load graph.");
+      return;
+    }
+    graphData = await r.json();
+    buildCy(graphData);
+    updateStats(graphData.stats);
+    if (graphData.last_update) {
+      document.getElementById("last-update-label").textContent =
+        "Last update: " + graphData.last_update;
+    }
+    hideOverlay();
+  } catch (e) {
+    hideOverlay();
+    showEmptyState("Server not reachable: " + e.message);
+  }
+}
+
+function buildCy(data) {
+  const els = data.elements;
+  cy.elements().remove();
+  cy.add(els.nodes.concat(els.edges));
+
+  // Init year slider
+  const years = els.nodes.map(n => parseInt(n.data.year)).filter(y => y > 1900);
+  const minY = Math.min(...years), maxY = Math.max(...years);
+  const yfrom = document.getElementById("year-from");
+  const yto = document.getElementById("year-to");
+  yfrom.min = minY; yfrom.max = maxY; yfrom.value = minY;
+  yto.min = minY; yto.max = maxY; yto.value = maxY;
+  yearFrom = minY; yearTo = maxY;
+  document.getElementById("year-min-label").textContent = minY;
+  document.getElementById("year-max-label").textContent = maxY;
+
+  applyEncoding();
+  applyFilters();
+  updateLegend();
+  runForceLayout();
+}
+
+// ── Visual encoding ───────────────────────────────────────────────
+function applyEncoding() {
+  if (!cy) return;
+  const sizeMetric = document.getElementById("size-metric").value;
+  const colorMode  = document.getElementById("color-mode").value;
+  const nodes = cy.nodes();
+  if (nodes.length === 0) return;
+
+  // Compute size normalization range
+  let sizeVals = [];
+  if (sizeMetric !== "fixed") {
+    nodes.forEach(n => { const v = parseFloat(n.data(sizeMetric)); if (!isNaN(v)) sizeVals.push(v); });
+  }
+  const sMin = Math.min(...sizeVals), sMax = Math.max(...sizeVals);
+  const sRange = (sMax - sMin) || 1;
+
+  // Compute color normalization range
+  let colorVals = [];
+  if (!["layer","year"].includes(colorMode)) {
+    nodes.forEach(n => { const v = parseFloat(n.data(colorMode)); if (!isNaN(v)) colorVals.push(v); });
+  }
+  const cMin = Math.min(...colorVals), cMax = Math.max(...colorVals);
+  const cRange = (cMax - cMin) || 1;
+
+  // Year range for gradient
+  const years = nodes.map(n => parseInt(n.data("year"))).filter(y => y > 1900);
+  const yMin = Math.min(...years), yMax = Math.max(...years), yRange = (yMax - yMin) || 1;
+
+  cy.batch(() => {
+    nodes.forEach(n => {
+      const level = n.data("level");
+      const yr = parseInt(n.data("year")) || 0;
+
+      // Size
+      let sz = 20;
+      if (sizeMetric !== "fixed") {
+        const v = parseFloat(n.data(sizeMetric)) || 0;
+        sz = 10 + ((v - sMin) / sRange) * 45;
+        if (sz < 8) sz = 8;
+      }
+      // L1 always gets a boost
+      if (level === 1) sz = Math.max(sz, 24);
+      n.style({ width: sz, height: sz });
+
+      // Color
+      let col;
+      if (colorMode === "layer") {
+        col = {1: "#f0c040", 2: "#58a6ff", 3: "#3fb950"}[level] || "#888";
+      } else if (colorMode === "year") {
+        const t = yr > 1900 ? (yr - yMin) / yRange : 0.5;
+        col = lerpColor("#4a9eff", "#ff6b35", t);
+      } else {
+        const v = parseFloat(n.data(colorMode)) || 0;
+        const t = (v - cMin) / cRange;
+        col = lerpColor("#2d5a8e", "#e05050", t);
+      }
+      n.style({ "background-color": col });
+
+      // Dynamic label: show for L1, top 15% by pagerank, or high zoom
+      const pr = parseFloat(n.data("pagerank")) || 0;
+      const prTop = pr >= (cMax * 0.85);
+      const zoom = cy.zoom();
+      let lbl = "";
+      if (level === 1 || prTop || zoom >= LABEL_ZOOM_THRESH) {
+        const auth = n.data("authors") || "";
+        const y = n.data("year") || "";
+        lbl = auth ? `${auth} (${y})` : (n.data("title") || "").slice(0,25);
+      }
+      n.style({ label: lbl });
+    });
+  });
+
+  updateLegend();
+}
+
+function lerpColor(hex1, hex2, t) {
+  const p1 = hexToRgb(hex1), p2 = hexToRgb(hex2);
+  const r = Math.round(p1[0] + (p2[0]-p1[0])*t);
+  const g = Math.round(p1[1] + (p2[1]-p1[1])*t);
+  const b = Math.round(p1[2] + (p2[2]-p1[2])*t);
+  return `rgb(${r},${g},${b})`;
+}
+function hexToRgb(hex) {
+  const r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16);
+  return [r, g, b];
+}
+
+function updateLabels() {
+  if (!cy) return;
+  applyEncoding();
+}
+
+// ── Filters ───────────────────────────────────────────────────────
+function applyFilters() {
+  if (!cy) return;
+  cy.batch(() => {
+    cy.nodes().forEach(n => {
+      const level = n.data("level");
+      const yr = parseInt(n.data("year")) || 0;
+      const deg = (parseInt(n.data("in_degree"))||0) + (parseInt(n.data("out_degree"))||0);
+
+      const layerOk  = visibleLayers.has(level);
+      const yearOk   = yr === 0 || (yr >= yearFrom && yr <= yearTo);
+      const degOk    = deg >= degMin || level === 1;  // core always visible
+
+      if (layerOk && yearOk && degOk) {
+        n.style("display", "element");
+      } else {
+        n.style("display", "none");
+      }
+    });
+    // Hide edges where either endpoint is hidden
+    cy.edges().forEach(e => {
+      const sv = e.source().style("display");
+      const tv = e.target().style("display");
+      e.style("display", (sv === "none" || tv === "none") ? "none" : "element");
+    });
+  });
+}
+
+function toggleLayer(lvl) {
+  const id = `tog-l${lvl === 3 ? "3" : lvl}`;
+  const el = document.getElementById(id);
+  if (visibleLayers.has(lvl)) {
+    visibleLayers.delete(lvl);
+    el.classList.add("off");
+  } else {
+    visibleLayers.add(lvl);
+    el.classList.remove("off");
+  }
+  applyFilters();
+}
+
+function onYearRange() {
+  yearFrom = parseInt(document.getElementById("year-from").value);
+  yearTo   = parseInt(document.getElementById("year-to").value);
+  document.getElementById("year-min-label").textContent = yearFrom;
+  document.getElementById("year-max-label").textContent = yearTo;
+  applyFilters();
+}
+
+function onDegFilter() {
+  degMin = parseInt(document.getElementById("deg-filter").value);
+  document.getElementById("deg-label").textContent = degMin;
+  applyFilters();
+}
+
+// ── Layouts ───────────────────────────────────────────────────────
+function runForceLayout() {
+  if (!cy) return;
+  document.getElementById("btn-force").disabled = true;
+  const layoutOpts = typeof cytoscapeFcose !== "undefined"
+    ? { name: "fcose", quality: "proof", animate: false,
+        idealEdgeLength: 80, nodeSeparation: 50, numIter: 2000 }
+    : { name: "cose", animate: false, nodeRepulsion: 8000,
+        idealEdgeLength: 80, gravity: 0.25 };
+  const layout = cy.elements(":visible").layout(layoutOpts);
+  layout.run();
+  layout.on("layoutstop", () => {
+    cy.fit(cy.elements(":visible"), 40);
+    document.getElementById("btn-force").disabled = false;
+  });
+}
+
+function runTimelineLayout() {
+  if (!cy) return;
+  const visible = cy.elements(":visible");
+  const nodes = visible.nodes();
+  if (nodes.length === 0) return;
+
+  const years = nodes.map(n => parseInt(n.data("year"))||0).filter(y => y > 1900);
+  const minY = Math.min(...years), maxY = Math.max(...years);
+  const yRange = (maxY - minY) || 1;
+
+  // Rows: L2-Out top, L1 middle, L3-In bottom; jitter within row
+  const W = cy.container().clientWidth * 0.85;
+  const H = cy.container().clientHeight * 0.7;
+  const layerY = { 2: H * 0.1, 1: H * 0.5, 3: H * 0.9 };
+  const jitter = H * 0.08;
+
+  const positions = {};
+  nodes.forEach(n => {
+    const yr = parseInt(n.data("year")) || minY;
+    const x = ((yr - minY) / yRange) * W - W/2;
+    const baseY = layerY[n.data("level")] || H * 0.5;
+    const y = baseY - H/2 + (Math.random()-0.5)*jitter;
+    positions[n.id()] = { x, y };
+  });
+
+  cy.elements(":visible").layout({
+    name: "preset",
+    positions: n => positions[n.id()] || { x: 0, y: 0 },
+    animate: false,
+  }).run();
+  cy.fit(visible, 40);
+}
+
+// ── Ego focus ─────────────────────────────────────────────────────
+function fadeForEgo(node) {
+  const neighborhood = node.neighborhood().add(node);
+  cy.batch(() => {
+    cy.elements().removeClass("faded ego-out ego-in ego-node");
+    cy.elements().not(neighborhood).addClass("faded");
+    node.addClass("ego-node");
+    // color edges by direction
+    node.connectedEdges().forEach(e => {
+      if (e.source().id() === node.id()) e.addClass("ego-out");
+      else e.addClass("ego-in");
+    });
+  });
+}
+
+function unfadeAll() {
+  cy.batch(() => {
+    cy.elements().removeClass("faded ego-out ego-in ego-node highlighted");
+  });
+}
+
+function clearEgo() {
+  egoNode = null;
+  document.getElementById("btn-ego-clear").style.display = "none";
+  unfadeAll();
+}
+
+// When clicking a node, pin it as ego
+function pinEgo(node) {
+  egoNode = node.id();
+  document.getElementById("btn-ego-clear").style.display = "";
+  fadeForEgo(node);
+}
+
+// ── Inspector ─────────────────────────────────────────────────────
+function inspectNode(node) {
+  pinEgo(node);
+  const d = node.data();
+  const levelLabel = {1: "Core (L1)", 2: "L2-Out", 3: "L3-In"}[d.level] || "Unknown";
+  const levelBadge = `badge-l${d.level}`;
+
+  // Neighbors
+  const inNodes  = node.predecessors("node").slice(0,8);
+  const outNodes = node.successors("node").slice(0,8);
+
+  let neighborsHtml = "";
+  if (inNodes.length || outNodes.length) {
+    neighborsHtml = `<div class="insp-section">
+      <div class="insp-section-title">Connected Papers</div>
+      <div class="neighbor-list">`;
+    inNodes.forEach(n => {
+      const a = n.data("authors") || n.data("title").slice(0,30);
+      neighborsHtml += `<div class="neighbor-item" onclick="inspectById('${esc(n.id())}')">
+        <span>${esc(a)} (${n.data("year")})</span>
+        <span class="neighbor-dir" style="color:var(--l3-col)">→ cites</span></div>`;
+    });
+    outNodes.forEach(n => {
+      const a = n.data("authors") || n.data("title").slice(0,30);
+      neighborsHtml += `<div class="neighbor-item" onclick="inspectById('${esc(n.id())}')">
+        <span>${esc(a)} (${n.data("year")})</span>
+        <span class="neighbor-dir" style="color:var(--l2-col)">cited by</span></div>`;
+    });
+    neighborsHtml += `</div></div>`;
+  }
+
+  const abstract = d.abstract ?
+    `<div class="insp-section"><div class="insp-section-title">Abstract</div>
+     <div class="abstract-text">${esc(d.abstract)}</div></div>` : "";
+
+  const fmtNum = v => typeof v === "number" ? (v < 0.001 ? v.toExponential(2) : v.toFixed(4)) : v;
+
+  const metricsHtml = `<div class="insp-section">
+    <div class="insp-section-title">Metrics</div>
+    <table class="metric-table">
+      <tr><td>In-degree</td><td>${fmtNum(d.in_degree)}</td></tr>
+      <tr><td>Out-degree</td><td>${fmtNum(d.out_degree)}</td></tr>
+      <tr><td>PageRank</td><td>${fmtNum(d.pagerank)}</td></tr>
+      <tr><td>Authority</td><td>${fmtNum(d.authority_score)}</td></tr>
+      <tr><td>Hub</td><td>${fmtNum(d.hub_score)}</td></tr>
+      <tr><td>Betweenness</td><td>${fmtNum(d.betweenness)}</td></tr>
+      <tr><td>Closeness</td><td>${fmtNum(d.closeness)}</td></tr>
+      <tr><td>K-core</td><td>${fmtNum(d.k_core)}</td></tr>
+    </table>
+  </div>`;
+
+  const doiLink = d.doi ? `<a href="https://doi.org/${d.doi}" target="_blank">${d.doi}</a>` : "—";
+  const html = `
+    <div class="insp-title">${esc(d.title || d.doi)}</div>
+    <div class="insp-meta">
+      <span class="badge ${levelBadge}">${levelLabel}</span>&nbsp;
+      ${d.authors ? `<strong>${esc(d.authors)}</strong> &middot; ` : ""}
+      ${d.year ? `${d.year}` : ""}
+      ${d.journal ? ` &middot; <em>${esc(d.journal)}</em>` : ""}
+      <br>${doiLink}
+    </div>
+    ${abstract}
+    ${metricsHtml}
+    ${neighborsHtml}
+    <div class="insp-section" style="display:flex;gap:6px;margin-top:12px">
+      <button class="btn sm" onclick="copyBibtex('${esc(d.doi)}')">📋 Copy BibTeX</button>
+      ${d.level !== 1 ? `<button class="btn sm success" onclick="promoteToCore('${esc(d.doi)}')">⬆ Promote to Core</button>` : ""}
+    </div>`;
+
+  document.getElementById("inspector-empty").style.display = "none";
+  document.getElementById("inspector-content").style.display = "block";
+  document.getElementById("inspector-content").innerHTML = html;
+  switchRTab("inspector");
+}
+
+function inspectById(doi) {
+  const n = cy.getElementById(doi);
+  if (n.length) inspectNode(n);
+}
+
+function clearInspector() {
+  if (!egoNode) {
+    document.getElementById("inspector-empty").style.display = "";
+    document.getElementById("inspector-content").style.display = "none";
+  }
+}
+
+async function copyBibtex(doi) {
+  try {
+    const r = await fetch(`/api/bibtex/${encodeURIComponent(doi)}`);
+    if (!r.ok) throw new Error("Not found");
+    const j = await r.json();
+    await navigator.clipboard.writeText(j.bibtex);
+    showToast("BibTeX copied!");
+  } catch(e) {
+    showToast("Could not copy BibTeX: " + e.message, "warn");
+  }
+}
+
+async function promoteToCore(doi) {
+  if (!confirm(`Promote "${doi}" to core? This triggers an incremental rebuild.`)) return;
+  const r = await fetch("/api/promote", {
+    method: "POST", headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({doi})
+  });
+  const j = await r.json();
+  startTaskStream(j.task_id, "Promoting to Core", () => loadGraph());
+}
+
+// ── Search ────────────────────────────────────────────────────────
+let _searchTimer = null;
+function onSearchInput() {
+  clearTimeout(_searchTimer);
+  const q = document.getElementById("search-input").value.trim().toLowerCase();
+  document.getElementById("search-clear").style.display = q ? "" : "none";
+  if (!q) { document.getElementById("search-results").style.display = "none"; return; }
+  _searchTimer = setTimeout(() => runSearch(q), 180);
+}
+
+function runSearch(q) {
+  if (!cy) return;
+  const results = [];
+  cy.nodes().forEach(n => {
+    const d = n.data();
+    if ((d.title||"").toLowerCase().includes(q) ||
+        (d.authors||"").toLowerCase().includes(q) ||
+        (d.doi||"").toLowerCase().includes(q) ||
+        String(d.year||"").includes(q)) {
+      results.push(n);
+    }
+  });
+  renderSearchResults(results.slice(0, 12));
+}
+
+function renderSearchResults(nodes) {
+  const container = document.getElementById("search-results");
+  if (!nodes.length) {
+    container.style.display = "block";
+    container.innerHTML = `<div style="padding:8px 10px;font-size:12px;color:var(--text2)">No results</div>`;
+    return;
+  }
+  container.innerHTML = nodes.map(n => {
+    const d = n.data();
+    return `<div class="search-result" onclick="jumpToNode('${esc(d.id)}')">
+      <div>${esc((d.authors||"") ? d.authors + " — " + (d.title||"").slice(0,50) : (d.title||d.id).slice(0,60))}</div>
+      <div class="sr-year">${d.year || ""} &middot; ${{1:"Core",2:"L2-Out",3:"L3-In"}[d.level]||""}</div>
+    </div>`;
+  }).join("");
+  container.style.display = "block";
+}
+
+function jumpToNode(id) {
+  document.getElementById("search-results").style.display = "none";
+  const n = cy.getElementById(id);
+  if (!n.length) return;
+  cy.animate({ center: { eles: n }, zoom: 2.5 }, { duration: 400 });
+  n.addClass("highlighted");
+  setTimeout(() => n.removeClass("highlighted"), 2500);
+  inspectNode(n);
+}
+
+function onSearchKey(e) {
+  if (e.key === "Escape") clearSearch();
+}
+
+function clearSearch() {
+  document.getElementById("search-input").value = "";
+  document.getElementById("search-clear").style.display = "none";
+  document.getElementById("search-results").style.display = "none";
+}
+
+// ── Legend ────────────────────────────────────────────────────────
+function updateLegend() {
+  const colorMode = document.getElementById("color-mode").value;
+  const container = document.getElementById("legend-items");
+  let html = "";
+  if (colorMode === "layer") {
+    html = `
+      <span class="legend-item"><svg class="legend-shape" viewBox="-7 -7 14 14"><polygon points="0,-6 6,0 0,6 -6,0" fill="#f0c040"/></svg>Core (L1)</span>
+      <span class="legend-item"><svg class="legend-shape" viewBox="-7 -7 14 14"><rect x="-5" y="-5" width="10" height="10" fill="#58a6ff"/></svg>L2-Out</span>
+      <span class="legend-item"><svg class="legend-shape" viewBox="-7 -7 14 14"><ellipse cx="0" cy="0" rx="6" ry="4" fill="#3fb950"/></svg>L3-In</span>
+    `;
+  } else if (colorMode === "year") {
+    html = `
+      <span class="legend-item"><div class="legend-swatch" style="background:linear-gradient(90deg,#4a9eff,#ff6b35)"></div>Older → Newer</span>
+    `;
+  } else {
+    html = `
+      <span class="legend-item"><div class="legend-swatch" style="background:linear-gradient(90deg,#2d5a8e,#e05050)"></div>Low → High ${colorMode.replace("_"," ")}</span>
+    `;
+  }
+  container.innerHTML = html;
+}
+
+// ── Task / SSE plumbing ───────────────────────────────────────────
+function startUpdate() {
+  const days = parseInt(document.getElementById("days-input").value) || 7;
+  fetch("/api/update", {
+    method: "POST", headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({days})
+  })
+  .then(r => r.json())
+  .then(j => startTaskStream(j.task_id, `Checking citations (last ${days} days)`, onUpdateDone));
+}
+
+function startRebuild() {
+  if (!confirm("Full rebuild will re-wire ALL edges via CrossRef. This can take several minutes. Continue?")) return;
+  fetch("/api/rebuild", { method: "POST" })
+    .then(r => r.json())
+    .then(j => startTaskStream(j.task_id, "Full graph rebuild", () => loadGraph()));
+}
+
+function onUpdateDone(result) {
+  if (!result || !Array.isArray(result) || result.length === 0) {
+    showToast("No new papers found.", "ok");
+    loadGraph();
+    return;
+  }
+  triagePapers = result;
+  triageDecisions = {};
+  result.forEach(p => { triageDecisions[p.doi||p.uid] = "skip"; });
+  renderTriage();
+  switchRTab("triage");
+  showToast(`${result.length} new paper${result.length>1?"s":""} to triage.`, "ok");
+  loadGraph();
+}
+
+function startTaskStream(taskId, label, onDone) {
+  showOverlay(label);
+  const log = document.getElementById("progress-log");
+  log.textContent = "";
+  const bar = document.getElementById("progress-bar");
+  bar.style.width = "10%";
+  let n = 0;
+
+  const es = new EventSource(`/api/tasks/${taskId}/stream`);
+  es.onmessage = e => {
+    const msg = JSON.parse(e.data);
+    if (msg.type === "log") {
+      log.textContent += msg.text + "\n";
+      log.scrollTop = log.scrollHeight;
+      n++;
+      bar.style.width = Math.min(10 + n * 2, 90) + "%";
+    } else if (msg.type === "done") {
+      es.close();
+      bar.style.width = "100%";
+      setTimeout(() => {
+        hideOverlay();
+        if (msg.status === "error") {
+          showToast("Task failed: " + (msg.error||"unknown error"), "warn");
+        } else if (onDone) {
+          onDone(msg.result);
+        }
+      }, 400);
+    }
+  };
+  es.onerror = () => {
+    es.close();
+    hideOverlay();
+    showToast("Lost connection to server.", "warn");
+  };
+}
+
+// ── Triage ────────────────────────────────────────────────────────
+function renderTriage() {
+  if (!triagePapers.length) {
+    document.getElementById("triage-empty").style.display = "";
+    document.getElementById("triage-content").style.display = "none";
+    document.getElementById("triage-badge").style.display = "none";
+    return;
+  }
+  document.getElementById("triage-empty").style.display = "none";
+  document.getElementById("triage-content").style.display = "block";
+  const badge = document.getElementById("triage-badge");
+  badge.textContent = triagePapers.length;
+  badge.style.display = "";
+
+  const html = triagePapers.map((p, i) => {
+    const doi = p.doi || p.uid || "";
+    const dec = triageDecisions[doi] || "skip";
+    return `<div class="triage-paper" id="tp-${i}">
+      <div class="triage-paper-title">${esc(p.title || doi)}</div>
+      <div class="triage-paper-meta">
+        ${p.authors || ""} &middot; ${p.date ? p.date.slice(0,4) : ""} &middot; ${esc(p.venue||"")}
+        ${doi ? `<br><a href="https://doi.org/${doi}" target="_blank" style="color:var(--accent);font-size:11px">${doi}</a>` : ""}
+      </div>
+      <div class="triage-actions">
+        <button class="btn sm ${dec==='core'?'primary':''}" onclick="setTriage(${i},'core','${esc(doi)}')">⬆ Core</button>
+        <button class="btn sm ${dec==='l2in'?'success':''}" onclick="setTriage(${i},'l2in','${esc(doi)}')">✓ Keep L3-In</button>
+        <button class="btn sm ${dec==='skip'?'danger':''}" onclick="setTriage(${i},'skip','${esc(doi)}')">✕ Skip</button>
+      </div>
+    </div>`;
+  }).join("");
+  document.getElementById("triage-papers").innerHTML = html;
+}
+
+function setTriage(idx, action, doi) {
+  triageDecisions[doi] = action;
+  // Re-render just the buttons
+  const cell = document.getElementById(`tp-${idx}`);
+  if (cell) {
+    const btns = cell.querySelectorAll(".triage-actions .btn");
+    const actions = ["core","l2in","skip"];
+    btns.forEach((b,i) => {
+      b.className = "btn sm " + (actions[i]===action ? ["primary","success","danger"][i] : "");
+    });
+  }
+}
+
+async function submitTriage() {
+  const actions = triagePapers
+    .filter(p => (triageDecisions[p.doi||p.uid]||"skip") !== "skip")
+    .map(p => ({
+      doi:    p.doi||"",
+      action: triageDecisions[p.doi||p.uid]||"skip",
+      title:  p.title||"",
+      authors: (Array.isArray(p.authors)?p.authors.join(", "):p.authors)||"",
+      date:   p.date||"",
+      venue:  p.venue||"",
+    }));
+
+  if (!actions.length) {
+    showToast("Nothing to apply (all skipped).", "ok");
+    clearTriage();
+    return;
+  }
+  const r = await fetch("/api/triage", {
+    method: "POST", headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({actions})
+  });
+  const j = await r.json();
+  startTaskStream(j.task_id, "Applying triage decisions", () => {
+    clearTriage();
+    loadGraph();
+  });
+}
+
+function clearTriage() {
+  triagePapers = [];
+  triageDecisions = {};
+  renderTriage();
+}
+
+// ── Legend + stats ────────────────────────────────────────────────
+function updateStats(stats) {
+  if (!stats) return;
+  document.getElementById("stats").textContent =
+    `${stats.total_nodes} nodes · ${stats.total_edges} edges · `+
+    `Core: ${stats.l1_core} · L2-Out: ${stats.l2_out} · L3-In: ${stats.l3_in}`;
+}
+
+// ── UI helpers ────────────────────────────────────────────────────
+function switchRTab(name) {
+  ["inspector","triage"].forEach(t => {
+    document.getElementById(`rtab-${t}`).classList.toggle("active", t===name);
+    document.getElementById(`rpane-${t}`).classList.toggle("active", t===name);
+  });
+}
+
+function showOverlay(title) {
+  document.getElementById("progress-title").textContent = title;
+  document.getElementById("progress-log").textContent = "";
+  document.getElementById("progress-bar").style.width = "0%";
+  document.getElementById("progress-overlay").classList.add("show");
+}
+function hideOverlay() {
+  document.getElementById("progress-overlay").classList.remove("show");
+}
+
+function showEmptyState(msg) {
+  const cy_el = document.getElementById("cy");
+  cy_el.innerHTML = `<div class="empty-state" style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px">
+    <div style="font-size:36px">🕸️</div>
+    <p style="font-size:13px;color:var(--text2);max-width:280px;text-align:center">${esc(msg)}</p>
+  </div>`;
+}
+
+function dl(url) { window.location.href = url; }
+
+function esc(s) {
+  return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+                      .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+}
+
+let _toastTimer = null;
+function showToast(msg, type="ok") {
+  let t = document.getElementById("_toast");
+  if (!t) {
+    t = document.createElement("div");
+    t.id = "_toast";
+    t.style.cssText = `position:fixed;bottom:20px;left:50%;transform:translateX(-50%);
+      padding:8px 18px;border-radius:20px;font-size:13px;font-weight:500;
+      z-index:999;transition:opacity .3s;pointer-events:none;`;
+    document.body.appendChild(t);
+  }
+  t.textContent = msg;
+  t.style.background = type === "warn" ? "var(--danger)" : "var(--accent2)";
+  t.style.color = "#fff";
+  t.style.opacity = "1";
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => { t.style.opacity = "0"; }, 3000);
+}
+</script>
+</body>
+</html>
