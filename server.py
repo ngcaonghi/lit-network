@@ -9,6 +9,7 @@ Usage:
 
 import argparse
 import asyncio
+import re
 import io
 import json
 import os
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 # Always run relative to this file so config paths resolve correctly.
+_ORIG_CWD = Path.cwd()          # relative --data-dir paths are relative to where the user ran us
 os.chdir(Path(__file__).parent)
 
 import networkx as nx
@@ -33,7 +35,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import config as cfg
-from lit_network import bib_utils, crossref, graph_builder, metrics, monitor
+from lit_network import bib_utils, crossref, graph_builder, metrics, monitor, openalex
+from lit_network.cache import BuildState, MessageCache
+from lit_network import projection
+
+if getattr(cfg, "OPENALEX_API_KEY", ""):
+    openalex.API_KEY = cfg.OPENALEX_API_KEY
 
 
 # ── App & state ───────────────────────────────────────────────────────────────
@@ -131,6 +138,7 @@ def _run(tid: str, fn, *args, **kwargs) -> None:
 
 
 def _launch(label: str, fn, *args, **kwargs) -> str:
+    openalex.reset_block()          # a new task always gets a fresh chance (e.g. after fixing the key)
     tid, _ = _new_task(label)
     t = threading.Thread(target=_run, args=(tid, fn) + args, kwargs=kwargs, daemon=True)
     t.start()
@@ -210,56 +218,291 @@ def _load_metrics_csv() -> dict[str, dict]:
     return out
 
 
-# ── Graph API endpoint ────────────────────────────────────────────────────────
+# ── Graph index (cached in memory; rebuilt only when data files change) ───────
+
+_METRIC_KEYS = ["in_degree", "out_degree", "pagerank", "authority_score",
+                "hub_score", "betweenness", "closeness", "k_core"]
+_IDX: dict = {"key": None, "data": None}
+_IDX_LOCK = threading.Lock()
+
+
+def _file_key() -> tuple:
+    paths = (cfg.GRAPH_FILE, cfg.METRICS_CSV, cfg.CORE_BIB, cfg.LEVEL2_OUT_BIB, cfg.LEVEL2_IN_BIB)
+    return tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in paths)
+
+
+def _graph_index() -> dict | None:
+    """
+    Parse GraphML + metrics + .bib files ONCE and keep the result in memory.
+    Re-parsed only when one of the files changes on disk. This is what makes
+    repeated requests fast for 10k+ node graphs.
+    """
+    key = _file_key()
+    with _IDX_LOCK:
+        if _IDX["key"] == key and _IDX["data"] is not None:
+            return _IDX["data"]
+        G = _load_graph()
+        if G is None:
+            return None
+        extras, mets = _load_extras(), _load_metrics_csv()
+        nodes: dict[str, dict] = {}
+        for doi, d in G.nodes(data=True):
+            m, ex = mets.get(doi, {}), extras.get(doi, {})
+            row = {"id": doi, "doi": doi, "level": int(d.get("level", 1)),
+                   "title": d.get("title", doi), "year": d.get("year", ""),
+                   "journal": d.get("journal", ""), "authors": ex.get("authors", "")}
+            for k in _METRIC_KEYS:
+                row[k] = m.get(k, 0)
+            nodes[doi] = row
+        edges = [(u, v, dd.get("edge_type", "")) for u, v, dd in G.edges(data=True)]
+        out_adj: dict[str, list] = {}
+        in_adj: dict[str, list] = {}
+        for u, v, _ in edges:
+            out_adj.setdefault(u, []).append(v)
+            in_adj.setdefault(v, []).append(u)
+        by_level: dict[int, list] = {1: [], 2: [], 3: []}
+        for doi, row in nodes.items():
+            by_level.setdefault(row["level"], []).append(doi)
+        for lv in by_level:      # most important first, so "top N" is meaningful
+            by_level[lv].sort(key=lambda d: -float(nodes[d]["pagerank"] or 0))
+        ranges = {}
+        for k in _METRIC_KEYS:
+            vals = [float(r[k] or 0) for r in nodes.values()]
+            ranges[k] = [min(vals, default=0), max(vals, default=0)]
+        yrs = [int(r["year"]) for r in nodes.values() if str(r["year"]).isdigit() and int(r["year"]) > 1900]
+        ranges["year"] = [min(yrs, default=2000), max(yrs, default=2025)]
+        data = {
+            "nodes": nodes, "edges": edges, "out": out_adj, "in": in_adj,
+            "etype": {(u, v): t for u, v, t in edges},
+            "by_level": by_level, "ranges": ranges,
+            "abstracts": {d: e.get("abstract", "") for d, e in extras.items()},
+            "bibtex": _load_full_bibtex(),
+            "stats": {"total_nodes": len(nodes), "total_edges": len(edges),
+                      "l1_core": len(by_level[1]), "l2_out": len(by_level[2]),
+                      "l3_in": len(by_level[3])},
+        }
+        _IDX["key"], _IDX["data"] = key, data
+        return data
+
+
+async def _ix() -> dict | None:
+    """Build/fetch the graph index off the event loop (first parse can take seconds)."""
+    return await asyncio.get_event_loop().run_in_executor(None, _graph_index)
+
+
+def _payload(ix: dict, ids: set[str], have: set[str] | None = None) -> dict:
+    """Cytoscape elements for `ids`; edges between ids∪have that touch ≥1 of ids."""
+    scope = ids | (have or set())
+    nodes = [{"data": ix["nodes"][d]} for d in ids if d in ix["nodes"]]
+    seen, edges = set(), []
+    for d in ids:
+        for t in ix["out"].get(d, []):
+            if t in scope:
+                seen.add((d, t))
+        for src in ix["in"].get(d, []):
+            if src in scope:
+                seen.add((src, d))
+    et = ix["etype"]
+    for u, v in seen:
+        edges.append({"data": {"id": f"{u}__{v}", "source": u, "target": v,
+                               "edge_type": et.get((u, v), "")}})
+    return {"nodes": nodes, "edges": edges}
+
 
 @app.get("/api/graph")
-async def api_graph():
-    G = _load_graph()
-    if G is None:
+async def api_graph(layers: str = "1", top: int = 0):
+    """
+    Initial load. Default = core papers only (+ edges among them), which is
+    small and fast regardless of how large the full graph is.
+    `layers` is a comma list (1,2,3); `top` limits each non-core layer to its
+    N highest-PageRank papers (0 = all of that layer).
+    """
+    ix = await _ix()
+    if ix is None:
         return JSONResponse(status_code=404, content={
             "error": "No graph found. Run 'python main.py build' first."})
+    ids: set[str] = set()
+    for lv in sorted({int(x) for x in layers.split(",") if x.strip().isdigit()}):
+        pool = ix["by_level"].get(lv, [])
+        ids.update(pool if (lv == 1 or top <= 0) else pool[:top])
+    el = _payload(ix, ids)
+    return {"elements": el, "stats": ix["stats"], "ranges": ix["ranges"],
+            "last_update": _load_srv().get("last_update")}
 
-    extras = _load_extras()
-    metric_data = _load_metrics_csv()
 
-    nodes, edges = [], []
-    for doi, data in G.nodes(data=True):
-        m = metric_data.get(doi, {})
-        ex = extras.get(doi, {})
-        nodes.append({"data": {
-            "id": doi, "doi": doi,
-            "level":     int(data.get("level", 1)),
-            "title":     data.get("title", doi),
-            "year":      data.get("year", ""),
-            "journal":   data.get("journal", ""),
-            "authors":   ex.get("authors", ""),
-            "abstract":  ex.get("abstract", ""),
-            "in_degree":       m.get("in_degree", 0),
-            "out_degree":      m.get("out_degree", 0),
-            "pagerank":        m.get("pagerank", 0),
-            "authority_score": m.get("authority_score", 0),
-            "hub_score":       m.get("hub_score", 0),
-            "betweenness":     m.get("betweenness", 0),
-            "closeness":       m.get("closeness", 0),
-            "k_core":          m.get("k_core", 0),
-        }})
-    for src, tgt, data in G.edges(data=True):
-        edges.append({"data": {
-            "id": f"{src}__{tgt}",
-            "source": src, "target": tgt,
-            "edge_type": data.get("edge_type", ""),
-        }})
+class ExpandReq(BaseModel):
+    mode: str                       # "layer" | "neighbors"
+    layer: int | None = None        # for mode=layer
+    top: int = 200                  # how many more to load (0 = all remaining)
+    doi: str | None = None          # for mode=neighbors
+    direction: str = "both"         # "out" (cited by doi) | "in" (citing doi) | "both"
+    have: list[str] = []            # ids already on screen (not re-sent)
+    dois: list[str] = []            # for mode=nodes: specific papers to load
 
-    l1    = sum(1 for _, d in G.nodes(data=True) if d.get("level") == 1)
-    l2out = sum(1 for _, d in G.nodes(data=True) if d.get("level") == 2)
-    l3in  = sum(1 for _, d in G.nodes(data=True) if d.get("level") == 3)
-    srv   = _load_srv()
-    return {
-        "elements": {"nodes": nodes, "edges": edges},
-        "stats": {"total_nodes": G.number_of_nodes(), "total_edges": G.number_of_edges(),
-                  "l1_core": l1, "l2_out": l2out, "l3_in": l3in},
-        "last_update": srv.get("last_update"),
-    }
+
+@app.post("/api/expand")
+async def api_expand(req: ExpandReq):
+    """Add more papers to the current view, either a slice of a layer or one paper's neighbours."""
+    ix = await _ix()
+    if ix is None:
+        raise HTTPException(404, "No graph found.")
+    have = set(req.have)
+    if req.mode == "layer":
+        pool = [d for d in ix["by_level"].get(req.layer or 0, []) if d not in have]
+        new = set(pool if req.top <= 0 else pool[:req.top])
+        remaining = len(pool) - len(new)
+    elif req.mode == "neighbors" and req.doi in ix["nodes"]:
+        nb: set[str] = set()
+        if req.direction in ("out", "both"):
+            nb.update(ix["out"].get(req.doi, []))
+        if req.direction in ("in", "both"):
+            nb.update(ix["in"].get(req.doi, []))
+        new = {d for d in nb if d not in have}
+        remaining = 0
+    elif req.mode == "nodes":
+        new = {d for d in req.dois if d in ix["nodes"] and d not in have}
+        remaining = 0
+    else:
+        raise HTTPException(400, "Bad expand request.")
+    el = _payload(ix, new, have)
+    return {"elements": el, "added": len(new), "remaining": remaining}
+
+
+class LayoutReq(BaseModel):
+    method: str = "isomap"          # isomap | mds | spectral
+    ids: list[str]
+
+
+@app.post("/api/layout")
+async def api_layout(req: LayoutReq):
+    """Similarity-based 2-D positions for the given papers (see lit_network/projection.py)."""
+    if req.method not in projection.METHODS:
+        raise HTTPException(400, f"Unknown method. Choose from {', '.join(projection.METHODS)}.")
+    if len(req.ids) > projection.MAX_NODES:
+        raise HTTPException(400, f"Too many papers ({len(req.ids)}) for this layout; "
+                                 f"limit is {projection.MAX_NODES}. Hide a layer or raise the min-degree filter.")
+    ix = await _ix()
+    if ix is None:
+        raise HTTPException(404, "No graph found.")
+    ids = [d for d in req.ids if d in ix["nodes"]]
+    loop = asyncio.get_event_loop()
+    pos = await loop.run_in_executor(
+        None, lambda: projection.project(ids, ix["out"], ix["in"], req.method))
+    return {"positions": pos}
+
+
+# ── Projects (switch the data folder from the UI) ────────────────────────────
+
+_PROJECTS_FILE = Path(__file__).parent / "projects.json"     # recent folders (not inside any project)
+
+
+def _recent_projects() -> list[str]:
+    try:
+        return json.loads(_PROJECTS_FILE.read_text()).get("recent", [])
+    except Exception:
+        return []
+
+
+def _remember_project(path: Path) -> None:
+    rec = [str(path)] + [r for r in _recent_projects() if r != str(path)]
+    try:
+        _PROJECTS_FILE.write_text(json.dumps({"recent": rec[:8]}, indent=2))
+    except OSError:
+        pass
+
+
+def _is_project(p: Path) -> bool:
+    return (p / "references.bib").exists() or (p / "citation_network.graphml").exists()
+
+
+def _project_info() -> dict:
+    d = Path(cfg.DATA_DIR).resolve()
+    return {"path": str(d), "name": d.name, "has_core": cfg.CORE_BIB.exists(),
+            "has_graph": cfg.GRAPH_FILE.exists(),
+            "recent": [r for r in _recent_projects() if r != str(d) and Path(r).is_dir()]}
+
+
+def _switch_project(path: Path) -> None:
+    """Point everything at `path` and drop every in-memory cache tied to the old folder."""
+    cfg.set_data_dir(path.resolve())
+    with _IDX_LOCK:
+        _IDX["key"], _IDX["data"] = None, None
+    m = sys.modules.get("main")            # CLI helpers keep their own cache/state singletons
+    if m is not None:
+        m._CACHE, m._STATE = None, None
+    _remember_project(path.resolve())
+
+
+def _require_local(request: Request) -> None:
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(403, "Folder browsing is only available from the machine running the server.")
+
+
+@app.get("/api/project")
+async def api_project():
+    return _project_info()
+
+
+class ProjectReq(BaseModel):
+    path: str
+    create: bool = False
+
+
+@app.post("/api/project")
+async def api_set_project(req: ProjectReq, request: Request):
+    _require_local(request)
+    if _io_lock.locked():
+        raise HTTPException(409, "An operation is running. Wait for it to finish before switching folders.")
+    p = Path(req.path).expanduser()
+    if not p.is_absolute():
+        p = _ORIG_CWD / p
+    if not p.exists():
+        if not req.create:
+            raise HTTPException(404, f"Folder not found: {p}")
+        p.mkdir(parents=True)
+    if not p.is_dir():
+        raise HTTPException(400, f"Not a folder: {p}")
+    _switch_project(p)
+    return _project_info()
+
+
+@app.get("/api/fs")
+async def api_fs(request: Request, path: str = ""):
+    """List sub-folders so the UI can offer a folder picker (local machine only)."""
+    _require_local(request)
+    p = Path(path).expanduser() if path else Path(cfg.DATA_DIR).resolve().parent
+    if not p.is_absolute():
+        p = _ORIG_CWD / p
+    p = p.resolve()
+    if not p.is_dir():
+        raise HTTPException(404, f"Not a folder: {p}")
+    dirs = []
+    try:
+        for c in sorted(p.iterdir(), key=lambda x: x.name.lower()):
+            if c.is_dir() and not c.name.startswith("."):
+                dirs.append({"name": c.name, "path": str(c), "is_project": _is_project(c)})
+    except PermissionError:
+        raise HTTPException(403, f"No permission to read {p}")
+    return {"path": str(p), "parent": str(p.parent) if p.parent != p else None,
+            "is_project": _is_project(p), "dirs": dirs}
+
+
+@app.post("/api/build")
+async def api_build():
+    """Run the full CLI build (steps 1-4) on the current project folder, with live progress."""
+    def _do():
+        import argparse as _ap
+        import main as cli
+        cli._CACHE, cli._STATE = None, None
+        try:
+            cli.cmd_build(_ap.Namespace(steps=None, retry_missing=False, refresh_citing=False))
+        except SystemExit as e:
+            if e.code not in (0, None):
+                raise RuntimeError("Build stopped early; see the log above.")
+        with _IDX_LOCK:
+            _IDX["key"], _IDX["data"] = None, None
+    return {"task_id": _launch("Full build", _do)}
 
 
 # ── BibTeX / abstract endpoints ───────────────────────────────────────────────
@@ -267,28 +510,64 @@ async def api_graph():
 @app.get("/api/bibtex/{doi:path}")
 async def api_bibtex(doi: str):
     doi = bib_utils.normalize(doi)
-    bib_map = _load_full_bibtex()
-    entry = bib_map.get(doi)
+    ix = await _ix()
+    entry = (ix["bibtex"] if ix else _load_full_bibtex()).get(doi)
     if not entry:
         raise HTTPException(404, f"No BibTeX for {doi}")
     return {"doi": doi, "bibtex": entry}
 
 
+@app.get("/api/lookup")
+async def api_lookup(doi: str):
+    """
+    Look up ONE paper by DOI (for manually adding papers). Returns what the
+    inspector needs; nothing is written to disk. If the paper is already in
+    the graph the response says so and gives its layer.
+    """
+    d = bib_utils.normalize(re.sub(r"^doi:\s*", "", doi.strip(), flags=re.IGNORECASE))
+    if not re.match(r"^10\.\d+/\S+$", d):
+        raise HTTPException(400, "That doesn't look like a DOI (expected e.g. 10.1016/j.neuroimage.2020.117000).")
+    ix = await _ix()
+    node = (ix["nodes"].get(d) if ix else None)
+    loop = asyncio.get_event_loop()
+    msg, status = await loop.run_in_executor(
+        None, lambda: crossref.fetch_message_ex(d, cfg.CROSSREF_EMAIL, cfg.TIMEOUT, 2))
+    if status == "not_found" and not node:
+        raise HTTPException(404, f"CrossRef has no record of {d}.")
+    if status == "error" and not node:
+        raise HTTPException(502, "Could not reach CrossRef. Check your connection and try again.")
+    info = {"doi": d, "id": d, "in_graph": bool(node), "level": node["level"] if node else 0,
+            "title": "", "year": "", "journal": "", "authors": "", "authors_full": "",
+            "abstract": "", "n_refs": 0}
+    if msg:
+        title, year, journal = crossref.extract_meta(msg)
+        people = [" ".join(x for x in (a.get("given"), a.get("family")) if x) or a.get("name", "")
+                  for a in msg.get("author", [])]
+        fams = [a.get("family") or a.get("name", "") for a in msg.get("author", [])]
+        info.update(title=title, year=year, journal=journal,
+                    authors=(fams[0] + (" et al." if len(fams) > 1 else "")) if fams else "",
+                    authors_full="; ".join(p for p in people if p),
+                    abstract=crossref.clean_jats(msg.get("abstract", "") or ""),
+                    n_refs=len(crossref.get_ref_dois(msg)))
+    elif node:
+        info.update(title=node["title"], year=node["year"], journal=node["journal"],
+                    authors=node["authors"])
+    return info
+
+
 @app.get("/api/abstract/{doi:path}")
 async def api_abstract(doi: str):
     doi = bib_utils.normalize(doi)
-    # Check bib files first (fast)
-    extras = _load_extras()
-    if doi in extras and extras[doi].get("abstract"):
-        return {"doi": doi, "abstract": extras[doi]["abstract"]}
-    # Fetch from CrossRef (slow, done on demand)
-    msg = crossref.fetch_message(doi, email=cfg.CROSSREF_EMAIL, timeout=cfg.TIMEOUT)
-    abstract = ""
-    if msg:
-        raw = msg.get("abstract", "")
-        if raw:
-            abstract = crossref.clean_jats(raw)
-    return {"doi": doi, "abstract": abstract}
+    ix = await _ix()
+    ab = (ix["abstracts"] if ix else {}).get(doi, "")
+    if ab:
+        return {"doi": doi, "abstract": ab}
+    # Not stored locally: fetch from CrossRef on demand
+    loop = asyncio.get_event_loop()
+    msg = await loop.run_in_executor(
+        None, lambda: crossref.fetch_message(doi, email=cfg.CROSSREF_EMAIL, timeout=cfg.TIMEOUT))
+    raw = (msg or {}).get("abstract", "")
+    return {"doi": doi, "abstract": crossref.clean_jats(raw) if raw else ""}
 
 
 # ── Task status + SSE stream ──────────────────────────────────────────────────
@@ -338,25 +617,32 @@ class UpdateReq(BaseModel):
     days: int | None = None
 
 
+@app.get("/api/update_default")
+async def api_update_default():
+    """Default look-back window = days since the newest paper in the core."""
+    days, newest = bib_utils.default_lookback_days(cfg.CORE_BIB, cfg.DAYS_LOOKBACK)
+    return {"days": days, "newest_core": newest}
+
+
 @app.post("/api/update")
 async def api_update(req: UpdateReq):
     srv = _load_srv()
-    days = req.days
-    if days is None:
-        if srv.get("last_update"):
-            last = date.fromisoformat(srv["last_update"])
-            days = max((date.today() - last).days + 1, cfg.DAYS_LOOKBACK)
-        else:
-            days = cfg.DAYS_LOOKBACK
+    days = req.days or bib_utils.default_lookback_days(cfg.CORE_BIB, cfg.DAYS_LOOKBACK)[0]
 
     def _do(days=days):
         core_dois = bib_utils.load_dois(cfg.CORE_BIB)
         state = monitor.load_state(cfg.STATE_FILE)
+        failed: dict = {}
         new_papers = monitor.check_new_citations(
             core_dois, state, email=cfg.OPENALEX_EMAIL,
-            days_lookback=days, delay=cfg.REQUEST_DELAY,
+            days_lookback=days, delay=cfg.REQUEST_DELAY, failed=failed,
         )
         monitor.save_state(cfg.STATE_FILE, state)
+        known = set(bib_utils.load_dois(cfg.CORE_BIB)) | set(bib_utils.load_dois(cfg.LEVEL2_IN_BIB))
+        skipped = set(BuildState(cfg.BUILD_STATE).d.get("skipped_dois", []))
+        new_papers, dstats = monitor.dedupe_papers(new_papers, known=known, skipped=skipped)
+        if monitor.describe_dedupe(dstats):
+            print(monitor.describe_dedupe(dstats))
         if new_papers:
             try:
                 monitor.write_report(new_papers, cfg.REPORT_FILE)
@@ -366,9 +652,14 @@ async def api_update(req: UpdateReq):
                     for _p in new_papers:
                         _f.write(f"- **{_p.get('title','Untitled')}** ({_p.get('date','')})\n"
                                  f"  DOI: {_p.get('doi','n/a')}\n\n")
-        s = _load_srv()
-        s["last_update"] = date.today().isoformat()
-        _save_srv(s)
+        if failed:
+            # Don't advance last_update: the next check then covers the gap.
+            print(f"⚠  {len(failed)} core paper(s) could not be checked (network error). "
+                  "last-update date NOT advanced; run the update again when online.")
+        else:
+            s = _load_srv()
+            s["last_update"] = date.today().isoformat()
+            _save_srv(s)
         return new_papers
 
     return {"task_id": _launch(f"Checking OpenAlex ({days} days)", _do)}
@@ -395,8 +686,25 @@ async def api_triage(req: TriageReq):
     actions = req.actions   # capture for closure
 
     def _do():
-        to_core = [a for a in actions if a.action == "core" and a.doi]
-        to_l2in = [a for a in actions if a.action == "l2in" and a.doi]
+        # Same DOI may arrive twice (or in different spellings): keep one action each,
+        # with "core" beating "l2in" beating "skip".
+        rank = {"core": 2, "l2in": 1}
+        best: dict[str, TriageAction] = {}
+        for a in actions:
+            a.doi = bib_utils.canon_doi(a.doi)
+            if a.doi and (a.doi not in best or rank.get(a.action, 0) > rank.get(best[a.doi].action, 0)):
+                best[a.doi] = a
+        acts = list(best.values())
+        rejected = [a.doi for a in acts if a.action == "skip"]
+        if rejected:
+            bs = BuildState(cfg.BUILD_STATE)
+            bs.set_list("skipped_dois", set(bs.d.get("skipped_dois", [])) | set(rejected))
+            bs.save()
+        if not any(a.action in ("core", "l2in") for a in acts):
+            print(f"Recorded {len(rejected)} skipped paper(s); nothing to add.")
+            return {"l2in_added": 0, "core_added": 0}
+        to_core = [a for a in acts if a.action == "core" and a.doi]
+        to_l2in = [a for a in acts if a.action == "l2in" and a.doi]
         already_core  = set(bib_utils.load_dois(cfg.CORE_BIB))
         already_l2in  = set(bib_utils.load_dois(cfg.LEVEL2_IN_BIB))
         full_bib      = _load_full_bibtex()
@@ -444,6 +752,7 @@ async def api_triage(req: TriageReq):
                     with open(cfg.CORE_BIB, "a", encoding="utf-8") as f:
                         f.write(bib + "\n\n")
                     core_added += 1
+                    already_core.add(a.doi)
                     new_core_dois.append(a.doi)
                 time.sleep(cfg.REQUEST_DELAY)
 
@@ -488,45 +797,84 @@ class PromoteReq(BaseModel):
     doi: str
 
 
-@app.post("/api/promote")
-async def api_promote(req: PromoteReq):
-    doi = req.doi
+class PromoteManyReq(BaseModel):
+    dois: list[str]
 
-    def _do():
-        d = bib_utils.normalize(doi)
-        already_core = set(bib_utils.load_dois(cfg.CORE_BIB))
-        if d in already_core:
-            print(f"{d} is already in core.")
-            return {"added": False}
-        # Reuse existing BibTeX if present, else fetch
-        bib_map = _load_full_bibtex()
-        bib = bib_map.get(d) or crossref.fetch_bibtex(
-            d, email=cfg.CROSSREF_EMAIL, timeout=cfg.TIMEOUT)
+
+def _promote_many(dois: list[str]) -> dict:
+    """
+    Promote several papers to core in ONE pass: append their BibTeX to the core
+    .bib, discover each one's references (L2-Out) once, then rebuild graph +
+    metrics a single time. Used by both the cart and the single-paper endpoint.
+    """
+    from lit_network.cache import get_message
+
+    wanted = list(dict.fromkeys(bib_utils.normalize(d) for d in dois if d))
+    already_core = set(bib_utils.load_dois(cfg.CORE_BIB))
+    skipped = [d for d in wanted if d in already_core]
+    todo = [d for d in wanted if d not in already_core]
+    print(f"Promoting {len(todo)} paper(s) to core ({len(skipped)} already core).")
+
+    bib_map = _load_full_bibtex()
+    added, failed = [], []
+    for d in todo:
+        bib = bib_map.get(d)
         if not bib:
-            print(f"⚠  Could not fetch BibTeX for {d}")
-            return {"added": False, "error": "BibTeX not available"}
+            bib = crossref.fetch_bibtex(d, email=cfg.CROSSREF_EMAIL,
+                                        timeout=cfg.TIMEOUT, max_retries=cfg.MAX_RETRIES)
+            time.sleep(cfg.REQUEST_DELAY)
+        if not bib:
+            print(f"⚠  Could not get BibTeX for {d}; not promoted.")
+            failed.append(d)
+            continue
         with open(cfg.CORE_BIB, "a", encoding="utf-8") as f:
             f.write(bib + "\n\n")
-        print(f"Added {d} to core.")
-        # Discover new L2-Out refs
+        added.append(d)
+        print(f"  ✓ {d} added to core")
+
+    if added:
+        cache = MessageCache(cfg.CACHE_FILE)
         core_set = set(bib_utils.load_dois(cfg.CORE_BIB))
-        already_l2out = set(bib_utils.load_dois(cfg.LEVEL2_OUT_BIB))
-        msg  = crossref.fetch_message(d, email=cfg.CROSSREF_EMAIL, timeout=cfg.TIMEOUT)
-        refs = [r for r in (crossref.get_ref_dois(msg) if msg else [])
-                if r not in core_set and r not in already_l2out]
-        print(f"Discovered {len(refs)} new L2-Out refs.")
-        time.sleep(cfg.REQUEST_DELAY)
+        l2_seen = set(bib_utils.load_dois(cfg.LEVEL2_OUT_BIB)) | set(bib_utils.load_dois(cfg.LEVEL2_IN_BIB))
+        new_refs: list[str] = []
+        print(f"\nDiscovering references of {len(added)} new core paper(s)…")
+        try:
+            for d in added:
+                rec, _ = get_message(d, cache, cfg.CROSSREF_EMAIL, cfg.TIMEOUT, cfg.MAX_RETRIES)
+                fresh = [r for r in (rec["refs"] if rec else [])
+                         if r not in core_set and r not in l2_seen]
+                for r in fresh:
+                    l2_seen.add(r)
+                    new_refs.append(r)
+                print(f"  {d} → +{len(fresh)} new L2-Out")
+        finally:
+            cache.flush()
+        print(f"Fetching BibTeX for {len(new_refs)} new L2-Out papers…")
         with open(cfg.LEVEL2_OUT_BIB, "a", encoding="utf-8") as f:
-            for r in refs:
+            for r in new_refs:
                 b = crossref.fetch_bibtex(r, email=cfg.CROSSREF_EMAIL, timeout=cfg.TIMEOUT)
                 if b:
                     f.write(b + "\n\n")
                     f.flush()
                 time.sleep(cfg.REQUEST_DELAY)
         _rebuild_graph_and_metrics()
-        return {"added": True}
+    else:
+        print("Nothing to add; graph unchanged.")
+    return {"added": added, "skipped": skipped, "failed": failed}
 
-    return {"task_id": _launch(f"Promoting {doi[:30]} to core", _do)}
+
+@app.post("/api/promote")
+async def api_promote(req: PromoteReq):
+    return {"task_id": _launch("Promoting 1 paper to core", _promote_many, [req.doi])}
+
+
+@app.post("/api/promote_batch")
+async def api_promote_batch(req: PromoteManyReq):
+    """Promote everything in the cart at once (single rebuild)."""
+    if not req.dois:
+        raise HTTPException(400, "Cart is empty.")
+    return {"task_id": _launch(f"Promoting {len(req.dois)} papers to core",
+                               _promote_many, list(req.dois))}
 
 
 # ── Full rebuild ──────────────────────────────────────────────────────────────
@@ -538,6 +886,24 @@ async def api_rebuild():
     return {"task_id": _launch("Rebuilding full graph", _do)}
 
 
+def _wire(G, nodes=None):
+    """wire_edges with the shared CrossRef cache (only uncached DOIs hit the network)."""
+    cache = MessageCache(cfg.CACHE_FILE)
+    failures: list = []
+    try:
+        G = graph_builder.wire_edges(
+            G, nodes=nodes, email=cfg.CROSSREF_EMAIL,
+            delay=cfg.REQUEST_DELAY, timeout=cfg.TIMEOUT, cache=cache,
+            workers=cfg.CROSSREF_WORKERS if cfg.CROSSREF_EMAIL else 1,
+            max_retries=cfg.MAX_RETRIES,
+            max_consecutive_errors=cfg.MAX_CONSECUTIVE_ERRORS, failures=failures)
+    finally:
+        cache.flush()
+    if failures:
+        print(f"⚠  {len(failures)} reference list(s) not fetched (network). Re-run the rebuild to retry.")
+    return G
+
+
 def _rebuild_graph_and_metrics(full: bool = False) -> None:
     """Shared rebuild logic used by triage, promote, and the rebuild endpoint."""
     print("\nBuilding graph nodes from .bib files…")
@@ -545,18 +911,14 @@ def _rebuild_graph_and_metrics(full: bool = False) -> None:
         cfg.CORE_BIB, cfg.LEVEL2_OUT_BIB, cfg.LEVEL2_IN_BIB)
     print(f"  {G.number_of_nodes()} nodes loaded.")
     if full:
-        print("Wiring ALL edges via CrossRef (this may take a while)…")
-        G = graph_builder.wire_edges(
-            G, email=cfg.CROSSREF_EMAIL,
-            delay=cfg.REQUEST_DELAY, timeout=cfg.TIMEOUT)
+        print("Wiring edges via CrossRef (cached lists reused; only uncached DOIs are fetched)…")
+        G = _wire(G)
     else:
         # Incremental: only wire nodes missing from the existing graph
         existing = _load_graph()
         if existing is None:
             print("No existing graph — wiring all edges…")
-            G = graph_builder.wire_edges(
-                G, email=cfg.CROSSREF_EMAIL,
-                delay=cfg.REQUEST_DELAY, timeout=cfg.TIMEOUT)
+            G = _wire(G)
         else:
             # Copy existing edges
             for src, tgt, data in existing.edges(data=True):
@@ -565,10 +927,7 @@ def _rebuild_graph_and_metrics(full: bool = False) -> None:
             new_nodes = [n for n in G.nodes() if n not in existing]
             if new_nodes:
                 print(f"Wiring edges for {len(new_nodes)} new nodes…")
-                G = graph_builder.wire_edges(
-                    G, nodes=new_nodes,
-                    email=cfg.CROSSREF_EMAIL,
-                    delay=cfg.REQUEST_DELAY, timeout=cfg.TIMEOUT)
+                G = _wire(G, nodes=new_nodes)
     cfg.GRAPH_FILE.parent.mkdir(parents=True, exist_ok=True)
     nx.write_graphml(G, cfg.GRAPH_FILE)
     print(f"Graph saved → '{cfg.GRAPH_FILE}'")
@@ -638,7 +997,19 @@ def main() -> None:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--no-browser", action="store_true")
+    p.add_argument("--data-dir", default=None, metavar="PATH",
+                   help="Project folder (default: ./data or $LITNET_DATA_DIR). Can also be changed in the UI.")
     args = p.parse_args()
+    if args.data_dir:
+        folder = Path(args.data_dir).expanduser()
+        cfg.set_data_dir(folder if folder.is_absolute() else (_ORIG_CWD / folder).resolve())
+    print(f"📁 Project folder: {Path(cfg.DATA_DIR).resolve()}")
+
+    import importlib.util
+    miss = [m for m in ("numpy", "scipy") if importlib.util.find_spec(m) is None]
+    if miss:
+        raise SystemExit(f"Missing package(s): {', '.join(miss)}. "
+                         "Run: pip install -r requirements.txt")
 
     if not args.no_browser:
         def _open():

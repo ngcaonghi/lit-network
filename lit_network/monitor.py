@@ -13,7 +13,8 @@ from datetime import date, timedelta
 from email.mime.text import MIMEText
 from pathlib import Path
 
-from .openalex import get_work_id, get_citing_papers, format_paper
+from . import openalex
+from .openalex import get_work_id_ex, get_citing_papers_ex, format_paper
 
 
 # ── State persistence ─────────────────────────────────────────────────────────
@@ -45,6 +46,7 @@ def check_new_citations(
     email: str = "",
     days_lookback: int = 8,
     delay: float = 0.5,
+    failed: dict | None = None,
 ) -> list[dict]:
     """
     For each core DOI, query OpenAlex for papers published in the last
@@ -53,6 +55,10 @@ def check_new_citations(
     Returns only papers NOT already recorded in `state`.
     Updates `state` in-place with the newly seen UIDs.
 
+    If `failed` is given, core DOIs whose lookup hit a network error (or only
+    partially completed) are recorded in it as {core_doi: since_date}, so the
+    caller can retry them later with a long enough window.
+
     Each returned dict has keys: cited_doi, title, authors, date, venue,
     doi, oa_id, uid, url.
     """
@@ -60,15 +66,30 @@ def check_new_citations(
     all_new: list[dict] = []
 
     for i, doi in enumerate(core_dois, 1):
+        if openalex.blocked():          # quota used up / key rejected: stop, retry later
+            rest = core_dois[i - 1:]
+            if failed is not None:
+                failed.update({d: since for d in rest})
+            print(f"\n⏸  OpenAlex unavailable, {len(rest)} core paper(s) left for the next run: "
+                  f"{openalex.blocked()}")
+            break
         print(f"[{i:>3}/{len(core_dois)}] {doi}", end="  ")
 
-        oa_id = get_work_id(doi, email=email)
+        oa_id, st = get_work_id_ex(doi, email=email)
         if not oa_id:
-            print("⚠ not found in OpenAlex")
+            if st == "error":
+                print("⚠ network error — will retry later")
+                if failed is not None:
+                    failed[doi] = since
+            else:
+                print("⚠ not found in OpenAlex")
             time.sleep(delay)
             continue
 
-        citing = get_citing_papers(oa_id, since_date=since, email=email, delay=delay)
+        citing, complete = get_citing_papers_ex(oa_id, since_date=since,
+                                                email=email, delay=delay)
+        if not complete and failed is not None:
+            failed[doi] = since
         seen   = state.get(doi, set())
 
         new = []
@@ -97,6 +118,8 @@ def fetch_all_citing(
     state: dict[str, set],
     email: str = "",
     delay: float = 0.5,
+    skip: set | None = None,
+    failed: list | None = None,
 ) -> list[dict]:
     """
     Fetch ALL papers ever recorded as citing each core DOI in OpenAlex
@@ -104,6 +127,10 @@ def fetch_all_citing(
 
     Updates `state` in-place so that future `check_new_citations` calls
     treat everything found here as already seen.
+
+    `skip`   : core DOIs already fully fetched on an earlier run (not re-queried).
+    `failed` : if given, core DOIs with a network error / incomplete result are
+               appended, so the caller can leave them un-"done" and retry.
 
     Returns deduplicated list of formatted paper dicts. Papers with the same
     UID that appear as citing multiple core papers are returned once, with
@@ -113,15 +140,34 @@ def fetch_all_citing(
     seen_uids: set[str]   = set()   # deduplication across core papers
 
     for i, doi in enumerate(core_dois, 1):
+        if openalex.blocked():          # quota used up / key rejected: stop, retry later
+            rest = [d for d in core_dois[i - 1:] if not (skip and d in skip)]
+            if failed is not None:
+                failed.extend(rest)
+            print(f"\n⏸  OpenAlex unavailable, {len(rest)} core paper(s) left for the next run: "
+                  f"{openalex.blocked()}")
+            break
         print(f"[{i:>3}/{len(core_dois)}] {doi}", end="  ")
 
-        oa_id = get_work_id(doi, email=email)
+        if skip and doi in skip:
+            print("✓ already fetched (skipped)")
+            continue
+
+        oa_id, st = get_work_id_ex(doi, email=email)
         if not oa_id:
-            print("⚠ not found in OpenAlex")
+            if st == "error":
+                print("⚠ network error — will retry on next run")
+                if failed is not None:
+                    failed.append(doi)
+            else:
+                print("⚠ not found in OpenAlex")
             time.sleep(delay)
             continue
 
-        citing = get_citing_papers(oa_id, since_date=None, email=email, delay=delay)
+        citing, complete = get_citing_papers_ex(oa_id, since_date=None,
+                                                email=email, delay=delay)
+        if not complete and failed is not None:
+            failed.append(doi)
         seen   = state.get(doi, set())
 
         added = 0
@@ -178,3 +224,68 @@ def send_email(subject: str, body: str, cfg) -> None:
         s.login(cfg.EMAIL_FROM, cfg.EMAIL_PASSWORD)
         s.sendmail(cfg.EMAIL_FROM, cfg.EMAIL_TO, msg.as_string())
     print("  📧 Email sent.")
+
+
+# ── De-duplication ────────────────────────────────────────────────────────────
+
+def dedupe_papers(
+    papers: list[dict],
+    known: set[str] | None = None,
+    skipped: set[str] | None = None,
+) -> tuple[list[dict], dict]:
+    """
+    Collapse a list of "new citing paper" dicts to one entry per DOI.
+
+    • The same paper is found once per core paper it cites; those hits are merged
+      and every core paper it cites is kept in `cited_dois` (`cited_doi` stays the
+      first one, for compatibility).
+    • Papers whose DOI is in `known` (already in core / L2-In) or in `skipped`
+      (rejected in an earlier triage) are dropped.
+    • Papers without a DOI are merged on their OpenAlex id instead.
+    • DOIs are compared in canonical form (case, URL prefix, escapes, trailing dot).
+
+    Returns (unique_papers, stats) with stats = {"merged", "known", "skipped"}.
+    """
+    from .bib_utils import canon_doi
+    known   = {canon_doi(d) for d in (known or set())}
+    skipped = {canon_doi(d) for d in (skipped or set())}
+    out: dict[str, dict] = {}
+    stats = {"merged": 0, "known": 0, "skipped": 0}
+
+    for p in papers:
+        doi = canon_doi(p.get("doi", ""))
+        key = doi or p.get("oa_id") or p.get("uid") or ""
+        if not key:
+            continue
+        if doi and doi in known:
+            stats["known"] += 1
+            continue
+        if doi and doi in skipped:
+            stats["skipped"] += 1
+            continue
+        cited = p.get("cited_doi", "")
+        if key in out:
+            stats["merged"] += 1
+            have = out[key]
+            if cited and cited not in have["cited_dois"]:
+                have["cited_dois"].append(cited)
+            for f in ("title", "authors", "date", "venue"):      # fill gaps from the duplicate
+                if not have.get(f) or have.get(f) in ("No title", "unknown venue"):
+                    have[f] = p.get(f, have.get(f))
+            continue
+        q = dict(p)
+        q["doi"] = doi
+        q["cited_dois"] = [cited] if cited else []
+        out[key] = q
+    return list(out.values()), stats
+
+
+def describe_dedupe(stats: dict) -> str:
+    parts = []
+    if stats["merged"]:
+        parts.append(f"{stats['merged']} duplicate hit(s) merged")
+    if stats["known"]:
+        parts.append(f"{stats['known']} already in your core / L2-In lists")
+    if stats["skipped"]:
+        parts.append(f"{stats['skipped']} skipped in an earlier review")
+    return ("De-duplicated: " + "; ".join(parts) + ".") if parts else ""

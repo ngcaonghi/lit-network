@@ -28,56 +28,75 @@ def clean_jats(text: str) -> str:
 
 # ── API calls ─────────────────────────────────────────────────────────────────
 
-def fetch_message(doi: str, email: str = "", timeout: int = 20) -> dict | None:
+_TRANSIENT = {408, 425, 429, 500, 502, 503, 504}
+
+
+def fetch_message_ex(doi: str, email: str = "", timeout: int = 20,
+                     max_retries: int = 3) -> tuple[dict | None, str]:
     """
-    Fetch the CrossRef 'message' dict for a DOI.
-    Returns None on 404 or any network/parse error.
+    Fetch the CrossRef 'message' dict for a DOI, retrying transient failures.
+    Returns (msg, status) with status in:
+      "ok"         msg is the message dict
+      "not_found"  CrossRef definitively has no record (404 / other 4xx)
+      "error"      network error / timeout / 429 / 5xx after all retries
     """
     url = f"https://api.crossref.org/works/{quote(doi, safe='/:;()@!$&*+,=.-_~%')}"
-    try:
-        r = requests.get(url, headers={"User-Agent": _ua(email)}, timeout=timeout)
-        if r.status_code == 404:
-            return None
-        r.raise_for_status()
-        return r.json().get("message", {})
-    except Exception as e:
-        print(f"    ⚠ CrossRef error for {doi}: {e}")
-        return None
+    reason = ""
+    for attempt in range(1, max_retries + 1):
+        try:
+            r = requests.get(url, headers={"User-Agent": _ua(email)}, timeout=timeout)
+            if r.status_code == 404:
+                return None, "not_found"
+            if r.status_code in _TRANSIENT:
+                reason = f"HTTP {r.status_code}"
+                ra = r.headers.get("Retry-After", "")
+                wait = int(ra) if ra.isdigit() else 2 ** attempt
+            elif r.status_code >= 400:
+                return None, "not_found"
+            else:
+                return r.json().get("message", {}), "ok"
+        except (requests.exceptions.RequestException, ValueError) as e:
+            reason = type(e).__name__
+            wait = 2 ** attempt
+        if attempt < max_retries:
+            time.sleep(min(wait, 30))
+    print(f"    ⚠ CrossRef error for {doi}: {reason}")
+    return None, "error"
 
 
-def fetch_bibtex(
-    doi: str,
-    email: str = "",
-    timeout: int = 20,
-    max_retries: int = 3,
-) -> str | None:
+def fetch_message(doi: str, email: str = "", timeout: int = 20) -> dict | None:
+    """Backward-compatible wrapper: message dict, or None on 404/any error."""
+    return fetch_message_ex(doi, email, timeout)[0]
+
+
+def fetch_bibtex_ex(doi: str, email: str = "", timeout: int = 20,
+                    max_retries: int = 3) -> tuple[str | None, str]:
     """
-    Fetch BibTeX directly from doi.org content negotiation.
-    Returns raw BibTeX string starting with '@', or None on failure.
+    Fetch BibTeX from doi.org content negotiation.
+    Returns (bibtex, status): "ok" | "not_found" (permanent) | "error" (transient).
     """
     _safe = "/:;()@!$&'*+,=.-_~%"
     url = f"https://doi.org/{quote(doi, safe=_safe)}"
     for attempt in range(1, max_retries + 1):
         try:
-            r = requests.get(
-                url,
-                headers={"Accept": "application/x-bibtex"},
-                timeout=timeout,
-                allow_redirects=True,
-            )
-            r.raise_for_status()
+            r = requests.get(url, headers={"Accept": "application/x-bibtex"},
+                             timeout=timeout, allow_redirects=True)
+            if r.status_code in _TRANSIENT:
+                raise requests.exceptions.RequestException(f"HTTP {r.status_code}")
+            if r.status_code >= 400:
+                return None, "not_found"
             text = r.text.strip()
-            if text.startswith("@"):
-                return text
-            return None
-        except requests.exceptions.HTTPError:
-            return None
+            return (text, "ok") if text.startswith("@") else (None, "not_found")
         except requests.exceptions.RequestException:
             if attempt < max_retries:
                 time.sleep(2 ** attempt)
-            else:
-                return None
-    return None
+    return None, "error"
+
+
+def fetch_bibtex(doi: str, email: str = "", timeout: int = 20,
+                 max_retries: int = 3) -> str | None:
+    """Backward-compatible wrapper: BibTeX string or None."""
+    return fetch_bibtex_ex(doi, email, timeout, max_retries)[0]
 
 
 # ── Metadata helpers ──────────────────────────────────────────────────────────

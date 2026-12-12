@@ -166,3 +166,122 @@ def inject_field(bibtex: str, field: str, value: str) -> str:
     if result == bibtex:
         print(f"    ⚠ inject_field: could not locate closing brace for '{field}'")
     return result
+
+
+_MONTHS = {m: i for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+def latest_entry_date(path: Path | str):
+    """
+    Date of the most recent paper in a .bib file, as a datetime.date, or None.
+
+    Uses year + month (+ day if present). A missing month counts as January and
+    a missing day as the 1st, so the result errs on the early side and a window
+    computed from it is never too short.
+    """
+    from datetime import date
+    path = Path(path)
+    if not path.exists():
+        return None
+    best = None
+    for entry in split_entries(path.read_text(encoding="utf-8")):
+        y = (extract_field(entry, "year") or "").strip()
+        if not (y.isdigit() and 1900 < int(y) <= date.today().year):
+            continue
+        m_raw = (extract_field(entry, "month") or "").strip().strip("{}").lower()
+        if not m_raw:   # CrossRef BibTeX writes bare values: month=may,
+            mm = re.search(r"\bmonth\s*=\s*\{?\s*([A-Za-z0-9]+)", entry, re.I)
+            m_raw = mm.group(1).lower() if mm else ""
+        m = int(m_raw) if m_raw.isdigit() else _MONTHS.get(m_raw[:3], 1)
+        d_raw = (extract_field(entry, "day") or "").strip()
+        d = int(d_raw) if d_raw.isdigit() else 1
+        try:
+            cand = date(int(y), min(max(m, 1), 12), min(max(d, 1), 28 if d > 28 else d))
+        except ValueError:
+            cand = date(int(y), 1, 1)
+        if cand <= date.today() and (best is None or cand > best):
+            best = cand
+    return best
+
+
+def default_lookback_days(path: Path | str, fallback: int = 8) -> tuple[int, str | None]:
+    """(days between the newest core paper and today, that paper's date) — min 1."""
+    from datetime import date
+    latest = latest_entry_date(path)
+    if latest is None:
+        return fallback, None
+    return max((date.today() - latest).days, 1), latest.isoformat()
+
+
+# ── Duplicate handling ────────────────────────────────────────────────────────
+
+def canon_doi(doi: str) -> str:
+    """
+    Canonical form of a DOI for comparisons: no URL / 'doi:' prefix, URL-escapes
+    decoded, lower-cased, trailing punctuation and whitespace removed.
+    '', None → ''.
+    """
+    from urllib.parse import unquote
+    if not doi:
+        return ""
+    d = normalize(str(doi))
+    d = re.sub(r"^doi:\s*", "", d, flags=re.IGNORECASE)
+    if "%" in d:
+        d = unquote(d)
+    return d.strip().rstrip(".,;").strip().lower()
+
+
+def dedupe_bib_file(path: Path | str, dry_run: bool = False) -> dict:
+    """
+    Remove entries that repeat a DOI already present earlier in the same .bib file.
+    Of each group the most complete entry (longest text) is kept, in the position of
+    the first occurrence. Entries without a DOI are never touched.
+
+    A backup is written next to the file (<name>.bib.bak) before any change.
+    Returns {"entries": n, "removed": [dois...], "written": bool}.
+    """
+    import shutil
+    path = Path(path)
+    out = {"entries": 0, "removed": [], "written": False}
+    if not path.exists():
+        return out
+    text = path.read_text(encoding="utf-8")
+    entries = split_entries(text)
+    out["entries"] = len(entries)
+
+    def key(entry: str) -> str:
+        raw = extract_field(entry, "doi")
+        if not raw:
+            url = extract_field(entry, "url")
+            raw = url if url and "doi.org/" in url.lower() else ""
+        return canon_doi(raw)
+
+    keys = [key(e) for e in entries]
+    best: dict[str, int] = {}
+    for i, (k, e) in enumerate(zip(keys, entries)):
+        if k and (k not in best or len(e) > len(entries[best[k]])):
+            best[k] = i
+    first: dict[str, int] = {}
+    for i, k in enumerate(keys):
+        if k and k not in first:
+            first[k] = i
+
+    kept, removed = [], []
+    for i, (k, e) in enumerate(zip(keys, entries)):
+        if not k:
+            kept.append(e)
+        elif i == first[k]:
+            kept.append(entries[best[k]])
+            if best[k] != i:
+                removed.append(k)
+        else:
+            if i != best[k]:
+                removed.append(k)
+    # `removed` lists one DOI per dropped entry
+    out["removed"] = removed
+    if removed and not dry_run:
+        shutil.copy2(path, path.with_suffix(path.suffix + ".bak"))
+        path.write_text("\n\n".join(e.strip() for e in kept) + "\n", encoding="utf-8")
+        out["written"] = True
+    return out

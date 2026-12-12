@@ -30,6 +30,7 @@
   --radius:   6px;
   --panel-w:  260px;
   --right-w:  330px;
+  --list-w:   270px;
 }
 
 html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 13px/1.5 "Segoe UI", system-ui, sans-serif; }
@@ -37,11 +38,62 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(-
 /* ── Layout ──────────────────────────────────────────────────────── */
 #app {
   display: grid;
-  grid-template-columns: var(--panel-w) 1fr var(--right-w);
+  grid-template-columns: var(--panel-w) 1fr var(--list-w) var(--right-w);
   grid-template-rows: 36px 1fr;
   height: 100vh;
   overflow: hidden;
 }
+
+/* draggable column splitters */
+.splitter { position: fixed; top: 36px; bottom: 0; width: 7px; margin-left: -3px; cursor: col-resize; z-index: 120; }
+.splitter:hover, .splitter.drag { background: var(--accent); opacity: .45; }
+body.resizing { cursor: col-resize; user-select: none; }
+body.resizing #cy { pointer-events: none; }
+
+#app.no-list { grid-template-columns: var(--panel-w) 1fr var(--right-w); }
+#app.no-list #corelist { display: none; }
+
+/* core-paper ranking column */
+#corelist {
+  background: var(--bg2); border-left: 1px solid var(--border);
+  display: flex; flex-direction: column; overflow: hidden; min-width: 0;
+}
+#corelist-head { padding: 8px 10px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+#corelist-head .t { font-size: 12px; font-weight: 600; }
+#corelist-head .s { font-size: 11px; color: var(--text2); margin-top: 2px;
+                    display: flex; justify-content: space-between; align-items: center; }
+#corelist-body { flex: 1; overflow-y: auto; }
+.cl-row { display: grid; grid-template-columns: 22px 10px 1fr auto; gap: 6px; align-items: center;
+          padding: 5px 10px; border-bottom: 1px solid var(--bg3); cursor: pointer; }
+.cl-row:hover { background: var(--bg3); }
+.cl-rank { font-size: 10px; color: var(--text2); text-align: right; }
+.cl-dot { width: 10px; height: 10px; border-radius: 50%; border: 2px solid; box-sizing: border-box; }
+.cl-main { min-width: 0; }
+.cl-auth { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-title { font-size: 10.5px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-val { font-size: 11px; color: var(--text); font-variant-numeric: tabular-nums; }
+.cart-item { background: var(--bg3); border: 1px solid var(--border); border-radius: var(--radius);
+             padding: 8px 10px; margin-bottom: 6px; display: flex; gap: 8px; align-items: flex-start; }
+.cart-item .ci-main { flex: 1; min-width: 0; cursor: pointer; }
+.cart-item .ci-t { font-size: 12px; font-weight: 500; }
+.cart-item .ci-m { font-size: 11px; color: var(--text2); }
+#empty-overlay { display: none; position: absolute; inset: 0; z-index: 50; background: var(--bg);
+  flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 30px; }
+#empty-overlay.show { display: flex; }
+#modal-bg { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 300;
+  align-items: center; justify-content: center; }
+#modal-bg.show { display: flex; }
+#modal { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; width: 560px;
+  max-width: 94vw; max-height: 84vh; display: flex; flex-direction: column; }
+#modal h3 { font-size: 14px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+#modal-list { overflow-y: auto; flex: 1; min-height: 160px; }
+.fs-row { padding: 6px 14px; cursor: pointer; border-bottom: 1px solid var(--bg3); display: flex; gap: 8px; font-size: 12px; }
+.fs-row:hover { background: var(--bg3); }
+.fs-row .tag { margin-left: auto; font-size: 10px; color: var(--accent2); }
+.path-input { width: 100%; background: var(--bg3); color: var(--text); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 6px 8px; font-size: 12px; font-family: monospace; }
+.btn.active { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+.layout-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 0 12px; }
 
 /* top bar */
 #topbar {
@@ -87,6 +139,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(-
   min-height: 26px;
   font-size: 11px; color: var(--text2);
 }
+#legend-items { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
 .legend-item { display: flex; align-items: center; gap: 5px; cursor: default; }
 .legend-swatch {
   width: 14px; height: 14px; border-radius: 2px;
@@ -296,9 +349,11 @@ input[type=range]::-webkit-slider-thumb {
 <!-- ── Top bar ───────────────────────────────────────────────────── -->
 <div id="topbar">
   <h1>🔬 Lit<span>Network</span></h1>
+  <button class="btn sm" id="btn-project" onclick="openProjectModal()" title="Open another project folder" style="margin-left:6px">📁 …</button>
   <span id="stats" style="margin-left:12px"></span>
   <span class="sep"></span>
   <span id="last-update-label" style="font-size:11px;color:var(--text2)"></span>
+  <button class="btn sm" id="btn-list-toggle" onclick="toggleCoreList()" title="Show / hide the core-paper ranking">☰ Core list</button>
   <button class="btn sm" onclick="loadGraph()" title="Reload graph from server">↺ Reload</button>
 </div>
 
@@ -321,11 +376,42 @@ input[type=range]::-webkit-slider-thumb {
     <div class="ctrl" style="display:flex;gap:6px;flex-wrap:wrap">
       <div class="toggle-btn" id="tog-l1" style="color:var(--l1-col);border-color:var(--l1-col)"
            onclick="toggleLayer(1)">◆ Core (L1)</div>
-      <div class="toggle-btn" id="tog-l2" style="color:var(--l2-col);border-color:var(--l2-col)"
+      <div class="toggle-btn off" id="tog-l2" style="color:var(--l2-col);border-color:var(--l2-col)"
            onclick="toggleLayer(2)">■ L2-Out</div>
-      <div class="toggle-btn" id="tog-l3" style="color:var(--l3-col);border-color:var(--l3-col)"
+      <div class="toggle-btn off" id="tog-l3" style="color:var(--l3-col);border-color:var(--l3-col)"
            onclick="toggleLayer(3)">● L3-In</div>
     </div>
+  </div>
+
+  <!-- Expand network (lazy loading) -->
+  <div class="section">
+    <div class="section-title">Expand Network</div>
+    <div class="ctrl" style="font-size:11px;color:var(--text2);line-height:1.4">
+      Starts with core papers only. Add the most influential papers from a layer,
+      or double-click a paper to load its neighbours.
+    </div>
+    <div class="ctrl">
+      <label>Add papers from layer</label>
+      <select id="expand-layer">
+        <option value="2">L2-Out (cited by core)</option>
+        <option value="3">L3-In (citing core)</option>
+      </select>
+    </div>
+    <div class="ctrl">
+      <label>How many (highest PageRank first)</label>
+      <select id="expand-n">
+        <option value="100">100</option>
+        <option value="200" selected>200</option>
+        <option value="500">500</option>
+        <option value="1000">1000</option>
+        <option value="0">All remaining</option>
+      </select>
+    </div>
+    <div class="btn-row">
+      <button class="btn sm primary" onclick="expandLayerFromUI()">＋ Load</button>
+      <button class="btn sm" onclick="loadGraph()">↺ Core only</button>
+    </div>
+    <div class="ctrl" id="expand-status" style="font-size:11px;color:var(--text2)"></div>
   </div>
 
   <!-- Visual encoding -->
@@ -347,11 +433,40 @@ input[type=range]::-webkit-slider-thumb {
   </div>
 
   <div class="section">
+    <div class="section-title">Labels</div>
+    <div class="ctrl">
+      <label>Always label the top … by PageRank</label>
+      <select id="lbl-top" onchange="updateLabels()">
+        <option value="0">None</option>
+        <option value="0.03">3%</option>
+        <option value="0.05">5%</option>
+        <option value="0.08" selected>8%</option>
+        <option value="0.15">15%</option>
+        <option value="0.25">25%</option>
+      </select>
+    </div>
+    <div class="ctrl">
+      <label style="display:flex;gap:6px;align-items:center;cursor:pointer;color:var(--text)">
+        <input type="checkbox" id="lbl-zoom" onchange="updateLabels()">
+        Label every paper when zoomed in</label>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">Node Scale</div>
+    <div class="ctrl">
+      <div class="range-row"><span style="font-size:11px;color:var(--text2)">Dot size</span>
+        <span class="range-val" id="scale-label">1.0×</span></div>
+      <input type="range" id="node-scale" min="0.5" max="2.5" step="0.1" value="1" oninput="onNodeScale()">
+    </div>
+  </div>
+
+  <div class="section">
     <div class="section-title">Node Color</div>
     <div class="ctrl">
       <select id="color-mode" onchange="applyEncoding()">
-        <option value="layer" selected>By Layer</option>
-        <option value="year">By Year (gradient)</option>
+        <option value="layer">By Layer</option>
+        <option value="year" selected>By Year (gradient)</option>
         <option value="pagerank">By PageRank</option>
         <option value="in_degree">By In-degree</option>
         <option value="betweenness">By Betweenness</option>
@@ -388,11 +503,15 @@ input[type=range]::-webkit-slider-thumb {
   <!-- Layout -->
   <div class="section">
     <div class="section-title">Layout</div>
-    <div class="btn-row" style="margin-bottom:6px">
-      <button class="btn sm" id="btn-force" onclick="runForceLayout()">⚡ Force</button>
-      <button class="btn sm" id="btn-time" onclick="runTimelineLayout()">📅 Timeline</button>
-      <button class="btn sm" onclick="cy && cy.fit()" title="Fit to screen">⊡ Fit</button>
+    <div class="layout-grid">
+      <button class="btn sm layout-btn" data-layout="force"    onclick="setLayout('force')"    title="Force-directed (links pull papers together)">⚡ Force</button>
+      <button class="btn sm layout-btn" data-layout="timeline" onclick="setLayout('timeline')" title="Year on the x-axis, one band per layer">📅 Timeline</button>
+      <button class="btn sm layout-btn" data-layout="isomap"   onclick="setLayout('isomap')"   title="Similarity map: papers that share references / citing papers sit close (Isomap)">🗺 Isomap</button>
+      <button class="btn sm layout-btn active" data-layout="mds"      onclick="setLayout('mds')"      title="Classical MDS on shared-neighbour similarity">◎ MDS</button>
+      <button class="btn sm layout-btn" data-layout="spectral" onclick="setLayout('spectral')" title="Spectral embedding: emphasises clusters">✴ Spectral</button>
+      <button class="btn sm" onclick="cy && cy.fit(cy.nodes(':visible'), 40)" title="Fit to screen">⊡ Fit</button>
     </div>
+    <div class="ctrl" style="margin-top:6px;font-size:11px;color:var(--text2);line-height:1.4" id="layout-note"></div>
   </div>
 
   <!-- Operations -->
@@ -403,8 +522,8 @@ input[type=range]::-webkit-slider-thumb {
       <button class="btn" onclick="startRebuild()" id="btn-rebuild">🔄 Full Rebuild</button>
     </div>
     <div class="ctrl" style="margin-top:8px">
-      <label>Days lookback (update)</label>
-      <input type="number" id="days-input" min="1" max="365" value="7"
+      <label title="Default: days since the newest paper in your core list">Days lookback (update)</label>
+      <input type="number" id="days-input" min="1" max="3650" value="8"
         style="width:70px;background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:4px 6px;font-size:12px">
     </div>
   </div>
@@ -433,6 +552,15 @@ input[type=range]::-webkit-slider-thumb {
 
   <div id="cy"></div>
 
+  <div id="empty-overlay">
+    <div style="font-size:36px">🕸️</div>
+    <p id="empty-msg" style="font-size:13px;color:var(--text2);max-width:420px"></p>
+    <div style="display:flex;gap:8px">
+      <button class="btn primary" id="empty-build" style="display:none" onclick="runBuildFromUI()">▶ Run full build</button>
+      <button class="btn" onclick="openProjectModal()">📁 Open another folder</button>
+    </div>
+  </div>
+
   <div id="progress-overlay">
     <div class="spinner"></div>
     <div id="progress-title">Running…</div>
@@ -446,19 +574,64 @@ input[type=range]::-webkit-slider-thumb {
   </div>
 </div><!-- /center -->
 
+<!-- ── Core-paper ranking column ─────────────────────────────────── -->
+<div id="corelist">
+  <div id="corelist-head">
+    <div class="t">Core papers <span id="cl-count" style="color:var(--text2);font-weight:400"></span></div>
+    <div class="s" style="gap:6px">
+      <select id="cl-metric" onchange="renderCoreList()" style="flex:1" title="Sort the core papers by…">
+        <option value="pagerank" selected>PageRank</option>
+        <option value="year">Year</option>
+        <option value="in_degree">In-degree</option>
+        <option value="out_degree">Out-degree</option>
+        <option value="authority_score">Authority</option>
+        <option value="hub_score">Hub</option>
+        <option value="betweenness">Betweenness</option>
+        <option value="closeness">Closeness</option>
+        <option value="k_core">K-core</option>
+      </select>
+      <button class="btn sm" id="cl-dir" onclick="toggleListDir()" title="Reverse order">↓ High first</button></div>
+  </div>
+  <div id="corelist-body"></div>
+</div>
+
 <!-- ── Right panel ───────────────────────────────────────────────── -->
 <div id="right">
   <div id="right-tabs">
     <div class="rtab active" onclick="switchRTab('inspector')" id="rtab-inspector">Paper Inspector</div>
+    <div class="rtab" onclick="switchRTab('cart')" id="rtab-cart">🛒 Cart <span id="cart-badge" style="display:none;background:#f778ba;color:#000;border-radius:10px;padding:0 5px;font-size:10px;margin-left:2px">0</span></div>
     <div class="rtab" onclick="switchRTab('triage')" id="rtab-triage">Update Triage <span id="triage-badge" style="display:none;background:var(--warn);color:#000;border-radius:10px;padding:0 5px;font-size:10px;margin-left:4px">0</span></div>
   </div>
 
   <div class="rpane active" id="rpane-inspector">
+    <div style="display:flex;gap:6px;margin-bottom:10px">
+      <input id="doi-input" class="path-input" style="font-family:inherit" placeholder="Add a paper by DOI, e.g. 10.1016/j.neuroimage.2020.117000"
+             onkeydown="if(event.key==='Enter')lookupDoi()">
+      <button class="btn sm" id="doi-btn" onclick="lookupDoi()">Look up</button>
+    </div>
+    <div id="doi-msg" style="display:none;font-size:11px;margin:-4px 0 8px"></div>
     <div class="empty-state" id="inspector-empty">
       <div class="icon">🔍</div>
       <p>Click any node in the graph to inspect it here.</p>
     </div>
     <div id="inspector-content" style="display:none"></div>
+  </div>
+
+  <div class="rpane" id="rpane-cart">
+    <div class="empty-state" id="cart-empty">
+      <div class="icon">🛒</div>
+      <p>Add papers from the Inspector ("Add to cart"), then promote them all to core at once.</p>
+    </div>
+    <div id="cart-content" style="display:none">
+      <div style="font-size:11px;color:var(--text2);margin-bottom:8px;line-height:1.4">
+        Promoting adds each paper to your core <code>.bib</code>, fetches the papers they cite,
+        and rebuilds the graph and metrics once.</div>
+      <div id="cart-items"></div>
+      <div style="margin-top:10px;display:flex;gap:6px">
+        <button class="btn success" onclick="promoteCart()">⬆ Promote all to core</button>
+        <button class="btn sm" onclick="clearCart()">Empty cart</button>
+      </div>
+    </div>
   </div>
 
   <div class="rpane" id="rpane-triage">
@@ -478,6 +651,31 @@ input[type=range]::-webkit-slider-thumb {
 
 </div><!-- /app -->
 
+<div class="splitter" id="sp-left"  data-var="--panel-w" data-side="right" title="Drag to resize · double-click to reset"></div>
+<div class="splitter" id="sp-list"  data-var="--list-w"  data-side="left"  title="Drag to resize · double-click to reset"></div>
+<div class="splitter" id="sp-right" data-var="--right-w" data-side="left"  title="Drag to resize · double-click to reset"></div>
+
+<div id="modal-bg" onclick="if(event.target===this)closeProjectModal()">
+  <div id="modal">
+    <h3>📁 Open project folder</h3>
+    <div style="padding:10px 14px;border-bottom:1px solid var(--border)">
+      <div style="font-size:11px;color:var(--text2);margin-bottom:4px">
+        A project folder holds <code>references.bib</code> and everything generated from it.</div>
+      <div style="display:flex;gap:6px">
+        <input class="path-input" id="modal-path" placeholder="/path/to/project" onkeydown="if(event.key==='Enter')fsGo()">
+        <button class="btn sm" onclick="fsGo()">Go</button>
+      </div>
+      <div id="modal-recent" style="margin-top:6px;font-size:11px;color:var(--text2)"></div>
+    </div>
+    <div id="modal-list"></div>
+    <div style="padding:10px 14px;border-top:1px solid var(--border);display:flex;gap:8px;align-items:center">
+      <span id="modal-hint" style="font-size:11px;color:var(--text2);flex:1"></span>
+      <button class="btn" onclick="closeProjectModal()">Cancel</button>
+      <button class="btn primary" onclick="openFolder(document.getElementById('modal-path').value)">Open this folder</button>
+    </div>
+  </div>
+</div>
+
 <script>
 "use strict";
 
@@ -487,15 +685,20 @@ let graphData = null;         // raw response from /api/graph
 let triagePapers = [];        // from last update task
 let triageDecisions = {};     // {doi: "core"|"l2in"|"skip"}
 let egoNode = null;           // pinned ego DOI
-let visibleLayers = new Set([1,2,3]);
+let visibleLayers = new Set([1]);   // core only by default
+let ranges = {};                   // global metric ranges from the server
+let remainingByLayer = {};         // {2: n, 3: n} papers not yet loaded
 let yearFrom = 0, yearTo = 9999;
 let degMin = 0;
-const LABEL_ZOOM_THRESH = 1.5;  // show all labels above this zoom
+const LABEL_ZOOM_THRESH = 1.3;  // show all labels above this zoom
 
 // ── Bootstrap ─────────────────────────────────────────────────────
 document.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("btn-list-toggle").classList.add("active");
+  markLayoutButtons();
   initCy();
-  loadGraph();
+  initColumns();
+  refreshProject().then(() => loadGraph());
 });
 
 // ── Cytoscape init ────────────────────────────────────────────────
@@ -511,8 +714,21 @@ function initCy() {
     wheelSensitivity: 0.3,
   });
 
-  cy.on("tap", "node", e => inspectNode(e.target));
-  cy.on("tap", e => { if (e.target === cy) clearInspector(); });
+  let _lastTap = { id: null, t: 0 };
+  cy.on("tap", "node", e => {
+    const n = e.target, now = Date.now();
+    if (_lastTap.id === n.id() && now - _lastTap.t < 350) {   // double-click → load neighbours
+      _lastTap = { id: null, t: 0 };
+      expandNeighbors(n.id(), "both");
+      return;
+    }
+    _lastTap = { id: n.id(), t: now };
+    inspectNode(n);
+  });
+  cy.on("tap", e => { if (e.target === cy) { clearEgo(); clearInspector(); } });   // click empty space → leave ego mode
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !/INPUT|SELECT|TEXTAREA/.test((e.target.tagName || ""))) { clearEgo(); clearInspector(); }
+  });
 
   cy.on("mouseover", "node", e => {
     const n = e.target;
@@ -525,19 +741,20 @@ function initCy() {
     if (!egoNode) unfadeAll();
   });
 
-  cy.on("zoom", () => updateLabels());
+  let _lblTimer = null;
+  cy.on("zoom", () => { clearTimeout(_lblTimer); _lblTimer = setTimeout(updateLabels, 150); });
 }
 
 function getCyStyle() {
   return [
     { selector: "node", style: {
-      "shape": ele => ({ 1: "diamond", 2: "rectangle", 3: "ellipse" }[ele.data("level")] || "ellipse"),
-      "width": 20, "height": 20,
+      "shape": "ellipse",
+      "width": 10, "height": 10,
       "background-color": "#58a6ff",
       "border-width": 1.5,
       "border-color": "#30363d",
-      "label": ele => smartLabel(ele),
-      "font-size": 9,
+      "label": "",
+      "font-size": 8,
       "color": "#c9d1d9",
       "text-halign": "center",
       "text-valign": "bottom",
@@ -549,6 +766,10 @@ function getCyStyle() {
       "text-background-opacity": 0.6,
       "text-background-padding": "2px",
     }},
+    { selector: "node[level = 1]", style: { "border-color": "#f0c040", "border-width": 2 } },
+    { selector: "node[level = 2]", style: { "border-color": "#58a6ff" } },
+    { selector: "node[level = 3]", style: { "border-color": "#3fb950" } },
+    { selector: "node.incart", style: { "border-color": "#f778ba", "border-width": 3.5 } },
     { selector: "node.faded", style: { opacity: 0.12 } },
     { selector: "node.highlighted", style: {
       "border-color": "#f0c040", "border-width": 3,
@@ -562,8 +783,8 @@ function getCyStyle() {
       "target-arrow-color": "#30363d",
       "target-arrow-shape": "triangle",
       "arrow-scale": 0.6,
-      "width": 1,
-      "opacity": 0.4,
+      "width": 0.8,
+      "opacity": 0.25,
     }},
     { selector: "edge.faded", style: { opacity: 0.03 } },
     { selector: "edge.ego-out", style: {
@@ -575,46 +796,35 @@ function getCyStyle() {
   ];
 }
 
-function smartLabel(ele) {
-  const zoom = cy ? cy.zoom() : 0;
-  const level = ele.data("level");
-  const pagerank = parseFloat(ele.data("pagerank")) || 0;
-  const authors = ele.data("authors") || "";
-  const year = ele.data("year") || "";
-
-  // Always label: L1 core nodes
-  if (level === 1) return authors ? `${authors} (${year})` : (ele.data("title") || "").slice(0,30);
-
-  // Label high-pagerank nodes at any zoom
-  if (pagerank > 0) return "";  // handled dynamically via applyEncoding
-
-  // At high zoom, label everything
-  if (zoom >= LABEL_ZOOM_THRESH) return authors ? `${authors} (${year})` : "";
-  return "";
-}
-
 // ── Load graph ────────────────────────────────────────────────────
 async function loadGraph() {
   showOverlay("Loading graph…");
   try {
-    const r = await fetch("/api/graph");
+    const r = await fetch("/api/graph?layers=1");
     if (!r.ok) {
       const j = await r.json();
       hideOverlay();
-      showEmptyState(j.error || "Failed to load graph.");
+      cy.elements().remove();
+      document.getElementById("stats").textContent = "";
+      showEmptyState(j.error || "Failed to load graph.", !!project.has_core);
       return;
     }
+    hideEmptyState();
     graphData = await r.json();
+    ranges = graphData.ranges || {};
+    visibleLayers = new Set([1]);
+    ["tog-l2","tog-l3"].forEach(id => document.getElementById(id).classList.add("off"));
+    document.getElementById("tog-l1").classList.remove("off");
+    remainingByLayer = {2: graphData.stats.l2_out, 3: graphData.stats.l3_in};
     buildCy(graphData);
     updateStats(graphData.stats);
-    if (graphData.last_update) {
-      document.getElementById("last-update-label").textContent =
-        "Last update: " + graphData.last_update;
-    }
+    document.getElementById("last-update-label").textContent =
+      graphData.last_update ? "Last update: " + graphData.last_update : "";
+    refreshUpdateDefault();
     hideOverlay();
   } catch (e) {
     hideOverlay();
-    showEmptyState("Server not reachable: " + e.message);
+    showEmptyState("Server not reachable: " + e.message, false);
   }
 }
 
@@ -623,9 +833,8 @@ function buildCy(data) {
   cy.elements().remove();
   cy.add(els.nodes.concat(els.edges));
 
-  // Init year slider
-  const years = els.nodes.map(n => parseInt(n.data.year)).filter(y => y > 1900);
-  const minY = Math.min(...years), maxY = Math.max(...years);
+  // Year slider spans the whole graph so it stays stable as layers load
+  const [minY, maxY] = ranges.year || [2000, 2025];
   const yfrom = document.getElementById("year-from");
   const yto = document.getElementById("year-to");
   yfrom.min = minY; yfrom.max = maxY; yfrom.value = minY;
@@ -633,86 +842,71 @@ function buildCy(data) {
   yearFrom = minY; yearTo = maxY;
   document.getElementById("year-min-label").textContent = minY;
   document.getElementById("year-max-label").textContent = maxY;
+  updateExpandStatus();
 
   applyEncoding();
   applyFilters();
   updateLegend();
-  runForceLayout();
+  markCart();
+  setLayout(currentLayout);
 }
 
 // ── Visual encoding ───────────────────────────────────────────────
+// Percentile rank (0..1) of each value among the loaded papers. Rank-based scaling
+// guarantees the full colour/size range is used even when the metric is heavily
+// skewed or when only a handful of papers are on screen.
+function rankNormalize(vals) {
+  const n = vals.length, idx = vals.map((v, i) => i).sort((a, b) => vals[a] - vals[b]);
+  const out = new Array(n);
+  for (let i = 0; i < n; ) {
+    let j = i;
+    while (j + 1 < n && vals[idx[j + 1]] === vals[idx[i]]) j++;
+    const t = n > 1 ? ((i + j) / 2) / (n - 1) : 0.5;      // ties share their average rank
+    for (let k = i; k <= j; k++) out[idx[k]] = t;
+    i = j + 1;
+  }
+  return out;
+}
+
+function nodeScale() { return parseFloat(document.getElementById("node-scale").value) || 1; }
+
+function onNodeScale() {
+  document.getElementById("scale-label").textContent = nodeScale().toFixed(1) + "×";
+  applyEncoding();
+}
+
 function applyEncoding() {
   if (!cy) return;
   const sizeMetric = document.getElementById("size-metric").value;
   const colorMode  = document.getElementById("color-mode").value;
   const nodes = cy.nodes();
   if (nodes.length === 0) return;
+  const sc = nodeScale();
+  const arr = nodes.toArray();
 
-  // Compute size normalization range
-  let sizeVals = [];
-  if (sizeMetric !== "fixed") {
-    nodes.forEach(n => { const v = parseFloat(n.data(sizeMetric)); if (!isNaN(v)) sizeVals.push(v); });
-  }
-  const sMin = Math.min(...sizeVals), sMax = Math.max(...sizeVals);
-  const sRange = (sMax - sMin) || 1;
-
-  // Compute color normalization range
-  let colorVals = [];
-  if (!["layer","year"].includes(colorMode)) {
-    nodes.forEach(n => { const v = parseFloat(n.data(colorMode)); if (!isNaN(v)) colorVals.push(v); });
-  }
-  const cMin = Math.min(...colorVals), cMax = Math.max(...colorVals);
-  const cRange = (cMax - cMin) || 1;
-
-  // Year range for gradient
-  const years = nodes.map(n => parseInt(n.data("year"))).filter(y => y > 1900);
-  const yMin = Math.min(...years), yMax = Math.max(...years), yRange = (yMax - yMin) || 1;
+  const val = (n, m) => parseFloat(n.data(m)) || 0;
+  const sizeT  = sizeMetric !== "fixed" ? rankNormalize(arr.map(n => val(n, sizeMetric))) : null;
+  const colMetric = colorMode === "layer" ? null : colorMode;
+  const colT   = colMetric ? rankNormalize(arr.map(n => val(n, colMetric))) : null;
 
   cy.batch(() => {
-    nodes.forEach(n => {
+    arr.forEach((n, i) => {
       const level = n.data("level");
-      const yr = parseInt(n.data("year")) || 0;
+      // small circles: 4–20 px (skewed towards small), core papers never tiny
+      let sz = sizeT ? 4 + 16 * sizeT[i] * sizeT[i] : 9;
+      if (level === 1) sz = Math.max(sz, 9);
+      sz *= sc;
 
-      // Size
-      let sz = 20;
-      if (sizeMetric !== "fixed") {
-        const v = parseFloat(n.data(sizeMetric)) || 0;
-        sz = 10 + ((v - sMin) / sRange) * 45;
-        if (sz < 8) sz = 8;
-      }
-      // L1 always gets a boost
-      if (level === 1) sz = Math.max(sz, 24);
-      n.style({ width: sz, height: sz });
-
-      // Color
       let col;
-      if (colorMode === "layer") {
-        col = {1: "#f0c040", 2: "#58a6ff", 3: "#3fb950"}[level] || "#888";
-      } else if (colorMode === "year") {
-        const t = yr > 1900 ? (yr - yMin) / yRange : 0.5;
-        col = lerpColor("#4a9eff", "#ff6b35", t);
-      } else {
-        const v = parseFloat(n.data(colorMode)) || 0;
-        const t = (v - cMin) / cRange;
-        col = lerpColor("#2d5a8e", "#e05050", t);
-      }
-      n.style({ "background-color": col });
-
-      // Dynamic label: show for L1, top 15% by pagerank, or high zoom
-      const pr = parseFloat(n.data("pagerank")) || 0;
-      const prTop = pr >= (cMax * 0.85);
-      const zoom = cy.zoom();
-      let lbl = "";
-      if (level === 1 || prTop || zoom >= LABEL_ZOOM_THRESH) {
-        const auth = n.data("authors") || "";
-        const y = n.data("year") || "";
-        lbl = auth ? `${auth} (${y})` : (n.data("title") || "").slice(0,25);
-      }
-      n.style({ label: lbl });
+      if (colorMode === "layer") col = {1: "#f0c040", 2: "#58a6ff", 3: "#3fb950"}[level] || "#888";
+      else col = lerpColor(colorMode === "year" ? "#4a9eff" : "#2d5a8e",
+                           colorMode === "year" ? "#ff6b35" : "#e05050", colT[i]);
+      n.style({ width: sz, height: sz, "background-color": col });
     });
   });
-
+  updateLabels();
   updateLegend();
+  renderCoreList();
 }
 
 function lerpColor(hex1, hex2, t) {
@@ -729,12 +923,29 @@ function hexToRgb(hex) {
 
 function updateLabels() {
   if (!cy) return;
-  applyEncoding();
+  const zoomOn = document.getElementById("lbl-zoom").checked;
+  const frac = parseFloat(document.getElementById("lbl-top").value) || 0;
+  const zoom = cy.zoom();
+  // Labels for the top fraction by PageRank; optionally every paper once zoomed in.
+  const prs = cy.nodes().map(n => parseFloat(n.data("pagerank")) || 0).sort((a, b) => a - b);
+  const thr = (frac > 0 && prs.length) ? prs[Math.min(prs.length - 1, Math.floor(prs.length * (1 - frac)))] : Infinity;
+  cy.batch(() => {
+    cy.nodes().forEach(n => {
+      const pr = parseFloat(n.data("pagerank")) || 0;
+      let lbl = "";
+      if ((pr >= thr && pr > 0) || (zoomOn && zoom >= LABEL_ZOOM_THRESH)) {
+        const auth = n.data("authors") || "", y = n.data("year") || "";
+        lbl = auth ? `${auth} (${y})` : (n.data("title") || "").slice(0, 25);
+      }
+      n.style("label", lbl);
+    });
+  });
 }
 
 // ── Filters ───────────────────────────────────────────────────────
 function applyFilters() {
   if (!cy) return;
+  setTimeout(renderCoreList, 0);
   cy.batch(() => {
     cy.nodes().forEach(n => {
       const level = n.data("level");
@@ -760,17 +971,23 @@ function applyFilters() {
   });
 }
 
-function toggleLayer(lvl) {
-  const id = `tog-l${lvl === 3 ? "3" : lvl}`;
-  const el = document.getElementById(id);
+async function toggleLayer(lvl) {
+  const el = document.getElementById(`tog-l${lvl}`);
   if (visibleLayers.has(lvl)) {
     visibleLayers.delete(lvl);
     el.classList.add("off");
-  } else {
-    visibleLayers.add(lvl);
-    el.classList.remove("off");
+    applyFilters();
+    return;
   }
-  applyFilters();
+  visibleLayers.add(lvl);
+  el.classList.remove("off");
+  // First time this layer is switched on: fetch a slice of it
+  if (lvl !== 1 && cy.nodes().filter(n => n.data("level") === lvl).length === 0) {
+    const n = parseInt(document.getElementById("expand-n").value) || 200;
+    await expandLayer(lvl, n === 0 ? 200 : n);
+  } else {
+    applyFilters();
+  }
 }
 
 function onYearRange() {
@@ -788,53 +1005,249 @@ function onDegFilter() {
 }
 
 // ── Layouts ───────────────────────────────────────────────────────
+let currentLayout = "mds";
+const LAYOUT_NOTES = {
+  force:    "Links pull connected papers together.",
+  timeline: "Year on the x-axis; layers form separate bands.",
+  isomap:   "Similarity map: papers sharing references or citing papers sit close, whether or not they are linked on screen.",
+  mds:      "Classical MDS on shared-neighbour similarity: preserves overall distances.",
+  spectral: "Spectral embedding: pulls clusters apart.",
+};
+
+function markLayoutButtons() {
+  document.querySelectorAll(".layout-btn").forEach(b =>
+    b.classList.toggle("active", b.dataset.layout === currentLayout));
+  document.getElementById("layout-note").textContent = LAYOUT_NOTES[currentLayout] || "";
+}
+
+// Any layout can be (re)applied at any time; the Force button no longer locks itself.
+async function setLayout(name) {
+  if (!cy || cy.nodes(":visible").length === 0) return;
+  currentLayout = name;
+  markLayoutButtons();
+  if (name === "force") runForceLayout();
+  else if (name === "timeline") runTimelineLayout();
+  else await runProjectionLayout(name);
+}
+
+function applyPositions(pos, opts = {}) {
+  const vis = cy.nodes(":visible");
+  const animate = vis.length <= 1500;
+  vis.layout({ name: "preset", positions: n => pos[n.id()] || n.position(),
+               animate, animationDuration: 450, fit: true, padding: 40, ...opts }).run();
+}
+
 function runForceLayout() {
-  if (!cy) return;
-  document.getElementById("btn-force").disabled = true;
-  const layoutOpts = typeof cytoscapeFcose !== "undefined"
-    ? { name: "fcose", quality: "proof", animate: false,
-        idealEdgeLength: 80, nodeSeparation: 50, numIter: 2000 }
-    : { name: "cose", animate: false, nodeRepulsion: 8000,
-        idealEdgeLength: 80, gravity: 0.25 };
-  const layout = cy.elements(":visible").layout(layoutOpts);
+  const vis = cy.elements(":visible");
+  const big = vis.nodes().length > 1500;
+  const layout = vis.layout(typeof cytoscapeFcose !== "undefined"
+    ? { name: "fcose", quality: big ? "default" : "proof", animate: false, randomize: true,
+        idealEdgeLength: 70, nodeSeparation: 60, nodeRepulsion: 9000, numIter: big ? 1200 : 2500 }
+    : { name: "cose", animate: false, nodeRepulsion: 8000, idealEdgeLength: 80, gravity: 0.25 });
+  layout.one("layoutstop", () => cy.fit(vis, 40));   // register BEFORE run(): animate:false fires synchronously
   layout.run();
-  layout.on("layoutstop", () => {
-    cy.fit(cy.elements(":visible"), 40);
-    document.getElementById("btn-force").disabled = false;
-  });
 }
 
 function runTimelineLayout() {
-  if (!cy) return;
-  const visible = cy.elements(":visible");
-  const nodes = visible.nodes();
-  if (nodes.length === 0) return;
-
-  const years = nodes.map(n => parseInt(n.data("year"))||0).filter(y => y > 1900);
+  const nodes = cy.nodes(":visible");
+  const years = nodes.map(n => parseInt(n.data("year")) || 0).filter(y => y > 1900);
   const minY = Math.min(...years), maxY = Math.max(...years);
-  const yRange = (maxY - minY) || 1;
+  const xPer = Math.max(26, Math.min(60, 1400 / Math.max(1, maxY - minY)));
+  const gap = 14, band = 60;
 
-  // Rows: L2-Out top, L1 middle, L3-In bottom; jitter within row
-  const W = cy.container().clientWidth * 0.85;
-  const H = cy.container().clientHeight * 0.7;
-  const layerY = { 2: H * 0.1, 1: H * 0.5, 3: H * 0.9 };
-  const jitter = H * 0.08;
-
-  const positions = {};
+  // group by (layer, year); stack each group symmetrically around its band centre line
+  const groups = {};
   nodes.forEach(n => {
-    const yr = parseInt(n.data("year")) || minY;
-    const x = ((yr - minY) / yRange) * W - W/2;
-    const baseY = layerY[n.data("level")] || H * 0.5;
-    const y = baseY - H/2 + (Math.random()-0.5)*jitter;
-    positions[n.id()] = { x, y };
+    const yr = parseInt(n.data("year")) || 0, key = n.data("level") + "|" + yr;
+    (groups[key] = groups[key] || []).push(n);
   });
+  const half = {};   // band half-height per layer
+  Object.entries(groups).forEach(([k, g]) => {
+    g.sort((a, b) => (parseFloat(b.data("pagerank")) || 0) - (parseFloat(a.data("pagerank")) || 0));
+    const lv = +k.split("|")[0];
+    half[lv] = Math.max(half[lv] || 0, Math.ceil(g.length / 2) * gap);
+  });
+  const centre = {}; let y0 = 0;
+  [2, 1, 3].filter(lv => half[lv] !== undefined).forEach(lv => {   // L2-Out above, core, L3-In below
+    centre[lv] = y0 + half[lv]; y0 = centre[lv] + half[lv] + band;
+  });
+  const pos = {};
+  Object.entries(groups).forEach(([k, g]) => {
+    const [lv, yr] = k.split("|").map(Number);
+    const x = (yr > 1900 ? yr - minY : -2) * xPer;           // papers with no year go far left
+    g.forEach((n, i) => {
+      const off = i === 0 ? 0 : (i % 2 ? -1 : 1) * Math.ceil(i / 2) * gap;
+      pos[n.id()] = { x, y: centre[lv] + off };
+    });
+  });
+  applyPositions(pos);
+}
 
-  cy.elements(":visible").layout({
-    name: "preset",
-    positions: n => positions[n.id()] || { x: 0, y: 0 },
-    animate: false,
-  }).run();
-  cy.fit(visible, 40);
+async function runProjectionLayout(method) {
+  const ids = cy.nodes(":visible").map(n => n.id());
+  showOverlay("Computing " + method + " layout…");
+  try {
+    const r = await fetch("/api/layout", { method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({ method, ids }) });
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const raw = (await r.json()).positions;
+    const side = Math.max(500, Math.sqrt(ids.length) * 38);      // keeps spacing independent of count
+    const pos = {};
+    Object.entries(raw).forEach(([id, [x, y]]) => { pos[id] = { x: x * side, y: y * side }; });
+    applyPositions(pos);
+  } catch (e) {
+    showToast("Layout failed: " + e.message, "warn");
+    currentLayout = "force"; markLayoutButtons();
+  } finally { hideOverlay(); }
+}
+
+// ── Core-paper ranking column ─────────────────────────────────────
+let listDesc = true;
+
+function toggleListDir() { listDesc = !listDesc; renderCoreList(); }
+
+function toggleCoreList() {
+  document.getElementById("app").classList.toggle("no-list");
+  document.getElementById("btn-list-toggle").classList.toggle("active",
+    !document.getElementById("app").classList.contains("no-list"));
+  setTimeout(() => { if (cy) cy.resize(); placeSplitters(); }, 50);
+}
+
+function renderCoreList() {
+  if (!cy) return;
+  // The list has its own sort variable, independent of the node colour setting.
+  const metric = document.getElementById("cl-metric").value;
+  const rows = cy.nodes().filter(n => n.data("level") === 1 && n.style("display") !== "none").toArray();
+  const v = n => parseFloat(n.data(metric)) || 0;
+  rows.sort((a, b) => listDesc ? v(b) - v(a) : v(a) - v(b));
+
+  document.getElementById("cl-count").textContent = `(${rows.length})`;
+  document.getElementById("cl-dir").textContent =
+    metric === "year" ? (listDesc ? "↓ Newest" : "↑ Oldest") : (listDesc ? "↓ High first" : "↑ Low first");
+
+  const fmt = x => metric === "year" ? String(Math.round(x))
+    : (x !== 0 && Math.abs(x) < 0.01 ? x.toExponential(1) : String(+x.toFixed(3)));
+  document.getElementById("corelist-body").innerHTML = rows.map((n, i) => {
+    const d = n.data(), col = n.style("background-color");
+    const who = d.authors ? `${d.authors} (${d.year})` : (d.year || d.id);
+    return `<div class="cl-row" data-id="${esc(d.id)}" onclick="jumpToNode(this.dataset.id)"
+                 onmouseenter="hoverNode(this.dataset.id,true)" onmouseleave="hoverNode(this.dataset.id,false)">
+      <span class="cl-rank">${i + 1}</span>
+      <span class="cl-dot" style="background:${col};border-color:#f0c040"></span>
+      <span class="cl-main"><div class="cl-auth">${esc(who)}</div>
+        <div class="cl-title" title="${esc(d.title)}">${esc(d.title)}</div></span>
+      <span class="cl-val">${fmt(v(n))}</span></div>`;
+  }).join("") || `<div style="padding:12px;color:var(--text2);font-size:12px">No core papers match the current filters.</div>`;
+}
+
+function hoverNode(id, on) {
+  const n = cy.getElementById(id);
+  if (n.nonempty()) n.toggleClass("highlighted", on);
+}
+
+// ── Lazy expansion ────────────────────────────────────────────────
+function updateExpandStatus() {
+  const loaded = cy ? cy.nodes().length : 0;
+  const t = graphData ? graphData.stats.total_nodes : 0;
+  const rem = l => (remainingByLayer[l] ?? 0);
+  const el = document.getElementById("expand-status");
+  if (el) el.textContent =
+    `Showing ${loaded} of ${t} papers. Not yet loaded: ${rem(2)} L2-Out, ${rem(3)} L3-In.`;
+  if (graphData) updateStats(graphData.stats);
+}
+
+function expandLayerFromUI() {
+  const lvl = parseInt(document.getElementById("expand-layer").value);
+  const n   = parseInt(document.getElementById("expand-n").value);
+  const avail = remainingByLayer[lvl] ?? 0;
+  const count = n === 0 ? avail : Math.min(n, avail);
+  if (count > 3000 &&
+      !confirm(`Loading ${count} papers will make the graph slow. Continue?`)) return;
+  expandLayer(lvl, n);
+}
+
+async function expandLayer(lvl, n) {
+  await postExpand({ mode: "layer", layer: lvl, top: n }, null, lvl);
+}
+
+async function expandNeighbors(doi, direction) {
+  await postExpand({ mode: "neighbors", doi, direction }, doi, null);
+}
+
+async function postExpand(body, anchorDoi, layer) {
+  showOverlay("Loading papers…");
+  try {
+    body.have = cy.nodes().map(n => n.id());
+    const r = await fetch("/api/expand", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const j = await r.json();
+    if (layer != null) {
+      remainingByLayer[layer] = j.remaining;
+      visibleLayers.add(layer);
+      document.getElementById(`tog-l${layer}`).classList.remove("off");
+    }
+    mergeElements(j.elements, anchorDoi);
+    if (anchorDoi) {                       // refresh inspector counts / ego focus
+      const an = cy.getElementById(anchorDoi);
+      if (an.nonempty()) inspectNode(an);
+    }
+    if (anchorDoi && j.added === 0) showToast("No further neighbours in the graph.", "ok");
+    else showToast(`Added ${j.added} papers.`, "ok");
+  } catch (e) {
+    showToast("Could not load papers: " + e.message, "warn");
+  } finally {
+    hideOverlay();
+  }
+}
+
+function mergeElements(el, anchorDoi) {
+  const anchor = anchorDoi ? cy.getElementById(anchorDoi) : null;
+  const ap = anchor && anchor.nonempty() ? anchor.position() : null;
+  const newNodes = el.nodes.filter(n => cy.getElementById(n.data.id).empty());
+  const R = 60 + 4 * Math.sqrt(newNodes.length);
+  const bb = cy.nodes().length ? cy.nodes().boundingBox() : {x1:-200,x2:200,y1:-200,y2:200};
+  newNodes.forEach((n, i) => {
+    if (ap) {                       // ring around the paper being expanded
+      const a = 2 * Math.PI * i / newNodes.length;
+      n.position = { x: ap.x + R * Math.cos(a), y: ap.y + R * Math.sin(a) };
+    } else {                        // scatter inside the current bounding box
+      n.position = { x: bb.x1 + Math.random() * (bb.x2 - bb.x1),
+                     y: bb.y1 + Math.random() * (bb.y2 - bb.y1) };
+    }
+  });
+  const existingIds = new Set(cy.nodes().map(n => n.id()));
+  cy.add(newNodes);
+  const newIds = new Set(newNodes.map(n => n.data.id));
+  if (anchorDoi) {   // expanding a paper's neighbours: make sure their layers are shown
+    newNodes.forEach(n => {
+      const lv = n.data.level;
+      if (!visibleLayers.has(lv)) {
+        visibleLayers.add(lv);
+        document.getElementById(`tog-l${lv}`).classList.remove("off");
+      }
+    });
+  }
+  cy.add(el.edges.filter(e => cy.getElementById(e.data.id).empty()
+         && cy.getElementById(e.data.source).nonempty()
+         && cy.getElementById(e.data.target).nonempty()));
+  markCart();
+  applyEncoding();
+  applyFilters();
+  updateExpandStatus();
+  if (newIds.size === 0) return;
+  if (currentLayout !== "force") { setLayout(currentLayout); return; }
+  // Keep existing nodes where they are; only settle the new ones
+  if (typeof cytoscapeFcose !== "undefined" && existingIds.size > 0 && existingIds.size <= 2500) {
+    const fixed = [...existingIds].map(id => ({ nodeId: id, position: { ...cy.getElementById(id).position() } }));
+    cy.elements(":visible").layout({ name: "fcose", randomize: false, animate: false,
+      quality: "default", numIter: 800, fixedNodeConstraint: fixed,
+      idealEdgeLength: 80, nodeSeparation: 50 }).run();
+  } else if (existingIds.size === 0) {
+    runForceLayout();
+  }
 }
 
 // ── Ego focus ─────────────────────────────────────────────────────
@@ -879,8 +1292,8 @@ function inspectNode(node) {
   const levelBadge = `badge-l${d.level}`;
 
   // Neighbors
-  const inNodes  = node.predecessors("node").slice(0,8);
-  const outNodes = node.successors("node").slice(0,8);
+  const inNodes  = node.incomers("node").slice(0,8);
+  const outNodes = node.outgoers("node").slice(0,8);
 
   let neighborsHtml = "";
   if (inNodes.length || outNodes.length) {
@@ -891,20 +1304,31 @@ function inspectNode(node) {
       const a = n.data("authors") || n.data("title").slice(0,30);
       neighborsHtml += `<div class="neighbor-item" onclick="inspectById('${esc(n.id())}')">
         <span>${esc(a)} (${n.data("year")})</span>
-        <span class="neighbor-dir" style="color:var(--l3-col)">→ cites</span></div>`;
+        <span class="neighbor-dir" style="color:var(--l3-col)">cites this</span></div>`;
     });
     outNodes.forEach(n => {
       const a = n.data("authors") || n.data("title").slice(0,30);
       neighborsHtml += `<div class="neighbor-item" onclick="inspectById('${esc(n.id())}')">
         <span>${esc(a)} (${n.data("year")})</span>
-        <span class="neighbor-dir" style="color:var(--l2-col)">cited by</span></div>`;
+        <span class="neighbor-dir" style="color:var(--l2-col)">cited here</span></div>`;
     });
     neighborsHtml += `</div></div>`;
   }
 
-  const abstract = d.abstract ?
-    `<div class="insp-section"><div class="insp-section-title">Abstract</div>
-     <div class="abstract-text">${esc(d.abstract)}</div></div>` : "";
+  const abstract = `<div class="insp-section"><div class="insp-section-title">Abstract</div>
+     <div class="abstract-text" id="abs-box" style="color:var(--text2)">Loading…</div></div>`;
+
+  const shownIn  = node.incomers("node").length, shownOut = node.outgoers("node").length;
+  const totIn = parseInt(d.in_degree) || 0, totOut = parseInt(d.out_degree) || 0;
+  const expandHtml = `<div class="insp-section">
+    <div class="insp-section-title">Neighbours in graph</div>
+    <div style="font-size:11px;color:var(--text2);margin-bottom:6px">
+      Citing this paper: ${shownIn} shown of ${totIn} &middot;
+      cited by this paper: ${shownOut} shown of ${totOut}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn sm" ${totIn  > shownIn  ? "" : "disabled"} onclick="expandNeighbors('${esc(d.id)}','in')">↑ Load citing</button>
+      <button class="btn sm" ${totOut > shownOut ? "" : "disabled"} onclick="expandNeighbors('${esc(d.id)}','out')">↓ Load cited</button>
+    </div></div>`;
 
   const fmtNum = v => typeof v === "number" ? (v < 0.001 ? v.toExponential(2) : v.toFixed(4)) : v;
 
@@ -932,18 +1356,27 @@ function inspectNode(node) {
       ${d.journal ? ` &middot; <em>${esc(d.journal)}</em>` : ""}
       <br>${doiLink}
     </div>
+    ${expandHtml}
     ${abstract}
     ${metricsHtml}
     ${neighborsHtml}
     <div class="insp-section" style="display:flex;gap:6px;margin-top:12px">
       <button class="btn sm" onclick="copyBibtex('${esc(d.doi)}')">📋 Copy BibTeX</button>
-      ${d.level !== 1 ? `<button class="btn sm success" onclick="promoteToCore('${esc(d.doi)}')">⬆ Promote to Core</button>` : ""}
+      ${d.level !== 1 ? `<button class="btn sm ${cart[d.id] ? "" : "success"}" id="cart-btn" onclick="toggleCart('${esc(d.id)}')">${cart[d.id] ? "✕ Remove from cart" : "🛒 Add to cart"}</button>` : ""}
     </div>`;
 
   document.getElementById("inspector-empty").style.display = "none";
   document.getElementById("inspector-content").style.display = "block";
   document.getElementById("inspector-content").innerHTML = html;
   switchRTab("inspector");
+  fetch(`/api/abstract/${encodeURIComponent(d.doi)}`)
+    .then(r => r.json()).then(j => {
+      const box = document.getElementById("abs-box");
+      if (box && egoNode === d.id) box.textContent = j.abstract || "No abstract available.";
+    }).catch(() => {
+      const box = document.getElementById("abs-box");
+      if (box) box.textContent = "Abstract unavailable.";
+    });
 }
 
 function inspectById(doi) {
@@ -952,10 +1385,8 @@ function inspectById(doi) {
 }
 
 function clearInspector() {
-  if (!egoNode) {
-    document.getElementById("inspector-empty").style.display = "";
-    document.getElementById("inspector-content").style.display = "none";
-  }
+  document.getElementById("inspector-empty").style.display = "";
+  document.getElementById("inspector-content").style.display = "none";
 }
 
 async function copyBibtex(doi) {
@@ -970,14 +1401,157 @@ async function copyBibtex(doi) {
   }
 }
 
-async function promoteToCore(doi) {
-  if (!confirm(`Promote "${doi}" to core? This triggers an incremental rebuild.`)) return;
-  const r = await fetch("/api/promote", {
-    method: "POST", headers: {"Content-Type":"application/json"},
-    body: JSON.stringify({doi})
+
+// ── Add a paper by DOI ────────────────────────────────────────────
+const ext = {};     // lookups of papers that are not (yet) in the graph, by DOI
+
+async function lookupDoi() {
+  const inp = document.getElementById("doi-input"), msg = document.getElementById("doi-msg");
+  const q = inp.value.trim();
+  if (!q) return;
+  const btn = document.getElementById("doi-btn");
+  btn.disabled = true; btn.textContent = "…";
+  msg.style.display = "none";
+  try {
+    const r = await fetch("/api/lookup?doi=" + encodeURIComponent(q));
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || r.statusText);
+    inp.value = "";
+    if (j.in_graph) {
+      // Already known: show it as an ordinary node (loading its layer if hidden)
+      let n = cy.getElementById(j.id);
+      if (n.empty()) { await loadDoiNodes(j); n = cy.getElementById(j.id); }
+      if (n.length) {
+        inspectNode(n); cy.animate({center: {eles: n}}, {duration: 250});
+        if (j.level === 1) showDoiMsg("Already in your core list.", "var(--text2)");
+        return;
+      }
+    }
+    ext[j.id] = j;
+    inspectExternal(j);
+  } catch (e) {
+    showDoiMsg(e.message, "var(--danger)");
+  } finally {
+    btn.disabled = false; btn.textContent = "Look up";
+  }
+}
+
+function showDoiMsg(t, color) {
+  const m = document.getElementById("doi-msg");
+  m.textContent = t; m.style.color = color; m.style.display = "";
+}
+
+// Bring a paper that exists in the graph file (but isn't loaded) onto the canvas.
+async function loadDoiNodes(j) {
+  await postExpand({ mode: "nodes", dois: [j.id] }, j.id, null);
+}
+
+function inspectExternal(j) {
+  clearEgo();
+  const inCart = !!cart[j.id];
+  const html = `
+    <div class="insp-title">${esc(j.title || j.doi)}</div>
+    <div class="insp-meta">
+      <span class="badge" style="background:var(--bg3);color:var(--text2)">Not in graph</span>&nbsp;
+      ${j.authors_full ? `<strong>${esc(j.authors_full.length > 140 ? j.authors + "" : j.authors_full)}</strong> &middot; ` : ""}
+      ${j.year || ""}${j.journal ? ` &middot; <em>${esc(j.journal)}</em>` : ""}
+      <br><a href="https://doi.org/${esc(j.doi)}" target="_blank">${esc(j.doi)}</a>
+    </div>
+    <div class="insp-section"><div class="insp-section-title">Abstract</div>
+      <div class="abstract-text" style="color:var(--text2)">${esc(j.abstract) || "No abstract available."}</div></div>
+    <div class="insp-section" style="font-size:11px;color:var(--text2)">
+      CrossRef lists ${j.n_refs} reference(s) with DOIs for this paper. Once promoted to core, the ones
+      not yet in your graph are added as L2-Out.</div>
+    <div class="insp-section" style="display:flex;gap:6px;margin-top:12px">
+      <button class="btn sm ${inCart ? "" : "success"}" id="cart-btn" onclick="toggleCart('${esc(j.id)}')">${inCart ? "✕ Remove from cart" : "🛒 Add to cart"}</button>
+    </div>`;
+  document.getElementById("inspector-empty").style.display = "none";
+  const c = document.getElementById("inspector-content");
+  c.style.display = "block"; c.innerHTML = html;
+  switchRTab("inspector");
+}
+
+// ── Promotion cart ────────────────────────────────────────────────
+let cart = {};      // {doi: {id, title, authors, year, level}}; persisted per project in localStorage
+function cartKey() { return "litnet_cart:" + (project.path || ""); }
+function loadCart() {
+  try { cart = JSON.parse(localStorage.getItem(cartKey()) || "{}") || {}; } catch (e) { cart = {}; }
+}
+function saveCart() { try { localStorage.setItem(cartKey(), JSON.stringify(cart)); } catch (e) {} }
+
+function markCart() {
+  if (!cy) return;
+  cy.batch(() => cy.nodes().forEach(n => n.toggleClass("incart", !!cart[n.id()])));
+}
+
+function toggleCart(id) {
+  if (cart[id]) delete cart[id];
+  else {
+    const n = cy.getElementById(id);
+    if (n.length) {
+      const d = n.data();
+      cart[id] = { id, title: d.title, authors: d.authors, year: d.year, level: d.level };
+    } else if (ext[id]) {
+      const d = ext[id];
+      cart[id] = { id, title: d.title, authors: d.authors, year: d.year, level: 0, external: d };
+    } else return;
+  }
+  saveCart(); markCart(); renderCart();
+  const b = document.getElementById("cart-btn");
+  if (b) {
+    b.textContent = cart[id] ? "✕ Remove from cart" : "🛒 Add to cart";
+    b.classList.toggle("success", !cart[id]);
+  }
+}
+
+function clearCart() {
+  if (Object.keys(cart).length && !confirm("Empty the cart?")) return;
+  cart = {}; saveCart(); markCart(); renderCart();
+  const b = document.getElementById("cart-btn");
+  if (b) { b.textContent = "🛒 Add to cart"; b.classList.add("success"); }
+}
+
+function openCartItem(id) {
+  const n = cy.getElementById(id);
+  if (n.length) inspectNode(n);
+  else if (cart[id] && cart[id].external) { ext[id] = cart[id].external; inspectExternal(ext[id]); }
+}
+
+function renderCart() {
+  const items = Object.values(cart);
+  document.getElementById("cart-empty").style.display = items.length ? "none" : "";
+  document.getElementById("cart-content").style.display = items.length ? "block" : "none";
+  const badge = document.getElementById("cart-badge");
+  badge.textContent = items.length; badge.style.display = items.length ? "" : "none";
+  document.getElementById("cart-items").innerHTML = items.map(it => `
+    <div class="cart-item">
+      <div class="ci-main" onclick="openCartItem('${esc(it.id)}')">
+        <div class="ci-t">${esc(it.authors ? it.authors + " (" + it.year + ")" : it.id)}</div>
+        <div class="ci-m">${esc((it.title || "").slice(0, 90))}</div>
+        <div class="ci-m">${it.level === 0 ? "Added by DOI" : it.level === 2 ? "L2-Out" : "L3-In"} &middot; ${esc(it.id)}</div>
+      </div>
+      <button class="btn sm" title="Remove" onclick="toggleCart('${esc(it.id)}')">✕</button>
+    </div>`).join("");
+}
+
+async function promoteCart() {
+  const dois = Object.keys(cart);
+  if (!dois.length) return;
+  if (!confirm(`Promote ${dois.length} paper(s) to core? This fetches their references and rebuilds the graph once.`)) return;
+  const r = await fetch("/api/promote_batch", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({ dois })
   });
+  if (!r.ok) { showToast("Could not start promotion.", "warn"); return; }
   const j = await r.json();
-  startTaskStream(j.task_id, "Promoting to Core", () => loadGraph());
+  startTaskStream(j.task_id, `Promoting ${dois.length} papers to core`, result => {
+    const done = new Set([...(result?.added || []), ...(result?.skipped || [])]);
+    Object.keys(cart).forEach(id => { if (done.has(id)) delete cart[id]; });   // keep failures in the cart
+    saveCart(); renderCart();
+    const f = (result?.failed || []).length;
+    showToast(`${(result?.added || []).length} promoted` + (f ? `, ${f} failed (still in cart)` : ""), f ? "warn" : "ok");
+    loadGraph();
+  });
 }
 
 // ── Search ────────────────────────────────────────────────────────
@@ -1045,29 +1619,24 @@ function clearSearch() {
 // ── Legend ────────────────────────────────────────────────────────
 function updateLegend() {
   const colorMode = document.getElementById("color-mode").value;
-  const container = document.getElementById("legend-items");
-  let html = "";
-  if (colorMode === "layer") {
-    html = `
-      <span class="legend-item"><svg class="legend-shape" viewBox="-7 -7 14 14"><polygon points="0,-6 6,0 0,6 -6,0" fill="#f0c040"/></svg>Core (L1)</span>
-      <span class="legend-item"><svg class="legend-shape" viewBox="-7 -7 14 14"><rect x="-5" y="-5" width="10" height="10" fill="#58a6ff"/></svg>L2-Out</span>
-      <span class="legend-item"><svg class="legend-shape" viewBox="-7 -7 14 14"><ellipse cx="0" cy="0" rx="6" ry="4" fill="#3fb950"/></svg>L3-In</span>
-    `;
-  } else if (colorMode === "year") {
-    html = `
-      <span class="legend-item"><div class="legend-swatch" style="background:linear-gradient(90deg,#4a9eff,#ff6b35)"></div>Older → Newer</span>
-    `;
-  } else {
-    html = `
-      <span class="legend-item"><div class="legend-swatch" style="background:linear-gradient(90deg,#2d5a8e,#e05050)"></div>Low → High ${colorMode.replace("_"," ")}</span>
-    `;
+  const ring = (c, label) => `<span class="legend-item"><svg class="legend-shape" viewBox="-8 -8 16 16">
+      <circle r="5" fill="${colorMode === "layer" ? c : "#21262d"}" stroke="${c}" stroke-width="2"/></svg>${label}</span>`;
+  let html = ring("#f0c040", "Core (L1)") + ring("#58a6ff", "L2-Out") + ring("#3fb950", "L3-In");
+  if (colorMode !== "layer" && cy && cy.nodes().length) {
+    const vs = cy.nodes().map(n => parseFloat(n.data(colorMode === "year" ? "year" : colorMode)) || 0);
+    const lo = Math.min(...vs), hi = Math.max(...vs);
+    const f = v => colorMode === "year" ? String(Math.round(v)) : (v < 0.01 && v > 0 ? v.toExponential(1) : (+v.toFixed(3)).toString());
+    const grad = colorMode === "year" ? "#4a9eff,#ff6b35" : "#2d5a8e,#e05050";
+    html += `<span class="legend-item" style="margin-left:10px">fill:
+      ${f(lo)} <div class="legend-swatch" style="width:70px;background:linear-gradient(90deg,${grad})"></div> ${f(hi)}
+      <span style="opacity:.7">(${colorMode.replace("_", " ")}, rank-scaled)</span></span>`;
   }
-  container.innerHTML = html;
+  document.getElementById("legend-items").innerHTML = html;
 }
 
 // ── Task / SSE plumbing ───────────────────────────────────────────
 function startUpdate() {
-  const days = parseInt(document.getElementById("days-input").value) || 7;
+  const days = parseInt(document.getElementById("days-input").value) || 8;
   fetch("/api/update", {
     method: "POST", headers: {"Content-Type":"application/json"},
     body: JSON.stringify({days})
@@ -1156,6 +1725,7 @@ function renderTriage() {
       <div class="triage-paper-meta">
         ${p.authors || ""} &middot; ${p.date ? p.date.slice(0,4) : ""} &middot; ${esc(p.venue||"")}
         ${doi ? `<br><a href="https://doi.org/${doi}" target="_blank" style="color:var(--accent);font-size:11px">${doi}</a>` : ""}
+        ${(p.cited_dois||[]).length > 1 ? `<br><span style="font-size:11px;color:var(--text2)" title="${esc(p.cited_dois.join(", "))}">cites ${p.cited_dois.length} of your core papers</span>` : ""}
       </div>
       <div class="triage-actions">
         <button class="btn sm ${dec==='core'?'primary':''}" onclick="setTriage(${i},'core','${esc(doi)}')">⬆ Core</button>
@@ -1181,8 +1751,9 @@ function setTriage(idx, action, doi) {
 }
 
 async function submitTriage() {
+  // Skips are sent too, so rejected papers are not offered again at the next update.
   const actions = triagePapers
-    .filter(p => (triageDecisions[p.doi||p.uid]||"skip") !== "skip")
+    .filter(p => p.doi)
     .map(p => ({
       doi:    p.doi||"",
       action: triageDecisions[p.doi||p.uid]||"skip",
@@ -1192,11 +1763,7 @@ async function submitTriage() {
       venue:  p.venue||"",
     }));
 
-  if (!actions.length) {
-    showToast("Nothing to apply (all skipped).", "ok");
-    clearTriage();
-    return;
-  }
+  if (!actions.length) { clearTriage(); return; }
   const r = await fetch("/api/triage", {
     method: "POST", headers: {"Content-Type":"application/json"},
     body: JSON.stringify({actions})
@@ -1217,14 +1784,15 @@ function clearTriage() {
 // ── Legend + stats ────────────────────────────────────────────────
 function updateStats(stats) {
   if (!stats) return;
+  const shown = cy ? cy.nodes().length : 0;
   document.getElementById("stats").textContent =
-    `${stats.total_nodes} nodes · ${stats.total_edges} edges · `+
+    `Showing ${shown} of ${stats.total_nodes} papers · ${stats.total_edges} edges in full graph · `+
     `Core: ${stats.l1_core} · L2-Out: ${stats.l2_out} · L3-In: ${stats.l3_in}`;
 }
 
 // ── UI helpers ────────────────────────────────────────────────────
 function switchRTab(name) {
-  ["inspector","triage"].forEach(t => {
+  ["inspector","cart","triage"].forEach(t => {
     document.getElementById(`rtab-${t}`).classList.toggle("active", t===name);
     document.getElementById(`rpane-${t}`).classList.toggle("active", t===name);
   });
@@ -1240,12 +1808,148 @@ function hideOverlay() {
   document.getElementById("progress-overlay").classList.remove("show");
 }
 
-function showEmptyState(msg) {
-  const cy_el = document.getElementById("cy");
-  cy_el.innerHTML = `<div class="empty-state" style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px">
-    <div style="font-size:36px">🕸️</div>
-    <p style="font-size:13px;color:var(--text2);max-width:280px;text-align:center">${esc(msg)}</p>
-  </div>`;
+function showEmptyState(msg, canBuild) {
+  document.getElementById("empty-msg").textContent = canBuild
+    ? "No graph in this project yet. Run the full build to fetch references and citing papers (this can take a while)."
+    : (project.has_core === false
+        ? `No references.bib found in ${project.path}. Put your core papers' BibTeX there, or open another folder.`
+        : msg);
+  document.getElementById("empty-build").style.display = canBuild ? "" : "none";
+  document.getElementById("empty-overlay").classList.add("show");
+}
+function hideEmptyState() { document.getElementById("empty-overlay").classList.remove("show"); }
+
+async function runBuildFromUI() {
+  const r = await fetch("/api/build", { method: "POST" });
+  if (!r.ok) { showToast("Could not start the build.", "warn"); return; }
+  hideEmptyState();
+  startTaskStream((await r.json()).task_id, "Full build", () => refreshProject().then(loadGraph));
+}
+
+
+// ── Resizable columns ─────────────────────────────────────────────
+// min / max / default widths in px; the graph keeps at least MIN_CENTER.
+const COL = {
+  "--panel-w": {min: 200, max: 420, def: 260, el: "left",     sp: "sp-left"},
+  "--list-w":  {min: 200, max: 460, def: 270, el: "corelist", sp: "sp-list"},
+  "--right-w": {min: 260, max: 640, def: 330, el: "right",    sp: "sp-right"},
+};
+const MIN_CENTER = 380;
+
+function colWidth(v) { return parseInt(getComputedStyle(document.documentElement).getPropertyValue(v)) || COL[v].def; }
+
+function setColWidth(v, w) {
+  const c = COL[v];
+  const listOn = !document.getElementById("app").classList.contains("no-list");
+  let others = 0;
+  for (const k in COL) if (k !== v && (k !== "--list-w" || listOn)) others += colWidth(k);
+  const room = window.innerWidth - MIN_CENTER - others;
+  w = Math.round(Math.max(c.min, Math.min(c.max, room, w)));
+  w = Math.max(c.min, w);
+  document.documentElement.style.setProperty(v, w + "px");
+  try { localStorage.setItem("litnet_col" + v, w); } catch (e) {}
+  placeSplitters();
+  if (window.cy) cy.resize();
+}
+
+function placeSplitters() {
+  document.querySelectorAll(".splitter").forEach(sp => {
+    const c = COL[sp.dataset.var], el = document.getElementById(c.el);
+    const r = el.getBoundingClientRect();
+    sp.style.display = (r.width === 0) ? "none" : "";
+    sp.style.left = (sp.dataset.side === "right" ? r.right : r.left) + "px";
+  });
+}
+
+function initColumns() {
+  for (const v in COL) {
+    let saved = null;
+    try { saved = parseInt(localStorage.getItem("litnet_col" + v)); } catch (e) {}
+    if (saved) document.documentElement.style.setProperty(v, Math.max(COL[v].min, Math.min(COL[v].max, saved)) + "px");
+  }
+  document.querySelectorAll(".splitter").forEach(sp => {
+    const v = sp.dataset.var, sign = sp.dataset.side === "right" ? 1 : -1;
+    sp.addEventListener("dblclick", () => setColWidth(v, COL[v].def));
+    sp.addEventListener("mousedown", e => {
+      e.preventDefault();
+      const x0 = e.clientX, w0 = colWidth(v);
+      sp.classList.add("drag"); document.body.classList.add("resizing");
+      const move = ev => setColWidth(v, w0 + sign * (ev.clientX - x0));
+      const up = () => {
+        sp.classList.remove("drag"); document.body.classList.remove("resizing");
+        window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
+      };
+      window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+    });
+  });
+  window.addEventListener("resize", () => { placeSplitters(); if (window.cy) cy.resize(); });
+  placeSplitters();
+}
+
+// ── Projects (data folders) ───────────────────────────────────────
+let project = {};
+async function refreshUpdateDefault() {
+  try {
+    const j = await (await fetch("/api/update_default")).json();
+    const el = document.getElementById("days-input");
+    el.value = j.days;
+    el.title = j.newest_core ? `Newest core paper: ${j.newest_core}` : "";
+  } catch (e) {}
+}
+
+async function refreshProject() {
+  try { project = await (await fetch("/api/project")).json(); } catch (e) { project = {}; }
+  const b = document.getElementById("btn-project");
+  b.textContent = "📁 " + (project.name || "project");
+  b.title = project.path || "";
+  loadCart(); renderCart(); refreshUpdateDefault();
+}
+
+function openProjectModal() {
+  document.getElementById("modal-bg").classList.add("show");
+  const rec = (project.recent || []);
+  document.getElementById("modal-recent").innerHTML = rec.length
+    ? "Recent: " + rec.map(p => `<a href="#" style="color:var(--accent)" data-p="${esc(p)}" onclick="openFolder(this.dataset.p);return false">${esc(p.split("/").filter(Boolean).pop() || p)}</a>`).join(" · ")
+    : "";
+  fsList("");   // server starts at the parent of the current project, so sibling projects are visible
+}
+function closeProjectModal() { document.getElementById("modal-bg").classList.remove("show"); }
+function fsGo() { fsList(document.getElementById("modal-path").value.trim()); }
+
+async function fsList(path) {
+  const list = document.getElementById("modal-list");
+  try {
+    const r = await fetch("/api/fs?path=" + encodeURIComponent(path));
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || r.statusText);
+    document.getElementById("modal-path").value = j.path;
+    document.getElementById("modal-hint").textContent = j.is_project
+      ? "✓ This looks like a project folder." : "Pick a folder, or type a new path and open it to create it.";
+    const row = (label, p, tag) => `<div class="fs-row" data-p="${esc(p)}" onclick="fsList(this.dataset.p)"><span>${label}</span>${tag ? `<span class="tag">${tag}</span>` : ""}</div>`;
+    list.innerHTML = (j.parent ? row("⬆ ..", j.parent, "") : "")
+      + j.dirs.map(d => row("📂 " + esc(d.name), d.path, d.is_project ? "project" : "")).join("")
+      || `<div style="padding:12px;color:var(--text2);font-size:12px">No sub-folders.</div>`;
+  } catch (e) {
+    list.innerHTML = `<div style="padding:12px;color:var(--danger);font-size:12px">${esc(e.message)}</div>`;
+  }
+}
+
+async function openFolder(path, create = false) {
+  path = (path || "").trim();
+  if (!path) return;
+  const r = await fetch("/api/project", { method: "POST", headers: {"Content-Type": "application/json"},
+                                          body: JSON.stringify({ path, create }) });
+  if (r.status === 404 && !create) {
+    if (confirm(`"${path}" doesn't exist. Create it as a new project folder?`)) return openFolder(path, true);
+    return;
+  }
+  const j = await r.json();
+  if (!r.ok) { showToast(j.detail || "Could not open folder.", "warn"); return; }
+  closeProjectModal();
+  triagePapers = []; triageDecisions = {}; renderTriage();
+  await refreshProject();
+  showToast("Opened " + project.name, "ok");
+  loadGraph();
 }
 
 function dl(url) { window.location.href = url; }
